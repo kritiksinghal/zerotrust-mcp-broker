@@ -22,4 +22,4 @@ record() appends one JSON Lines event for each call, including blocked and unver
 
 ## How to demo it
 
-From the repository root, start the sandbox tools and the broker in separate terminals, then run the Bronze suite in a third terminal. Review audit/audit.jsonl to see the reported decisions and reasons. Change a setting in policies/acme.yaml and make a new call to see the reload; put an invalid value in the file to check that the previous valid policy stays active and the problem is logged.
+From the repository root, run bash scripts/bronze.sh. It starts the tool server and broker, waits for their MCP endpoints, runs Bronze, prints the final verdict, and stops both processes. Review audit/audit.jsonl to see the reported decisions and reasons. Change a setting in policies/acme.yaml and make a new call to see the reload; put an invalid value in the file to check that the previous valid policy stays active and the problem is logged.
