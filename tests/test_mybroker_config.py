@@ -19,6 +19,13 @@ def _settings(domain: str = "acmeglobal.example") -> dict:
     }
 
 
+@pytest.fixture(autouse=True)
+def _isolate_audit_files(tmp_path, monkeypatch) -> None:
+    monkeypatch.setenv("MYBROKER_AUDIT_PATH", str(tmp_path / "audit.jsonl"))
+    monkeypatch.setenv("MYBROKER_AUDIT_KEY_PATH", str(tmp_path / "keys" / "private.pem"))
+    monkeypatch.setenv("MYBROKER_AUDIT_PUBKEY_PATH", str(tmp_path / "pub" / "audit.pub"))
+
+
 def test_validate_policy_normalizes_domains() -> None:
     policy = config.validate_policy(_settings("@ACMEGLOBAL.EXAMPLE"))
     assert policy.allowed_company_email_domains == ("acmeglobal.example",)
@@ -51,6 +58,8 @@ def test_policy_reload_keeps_last_good_policy_on_bad_file(tmp_path, monkeypatch,
     os.utime(path, ns=(path.stat().st_atime_ns, path.stat().st_mtime_ns + 1_000_000))
     assert config.load_policy() == good
     assert "Invalid policy file" in caplog.text
+    records = [yaml.safe_load(line) for line in (tmp_path / "audit.jsonl").read_text(encoding="utf-8").splitlines()]
+    assert any(record.get("event_type") == "policy_validation_failure" for record in records)
     config.reset_policy_cache()
 
 

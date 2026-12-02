@@ -1,5 +1,5 @@
 version = 1
-revision = 3
+revision = 5
 requires-python = ">=3.12"
 resolution-markers = [
     "python_full_version >= '3.14'",
@@ -1729,6 +1729,7 @@ version = "1.1.0"
 source = { editable = "." }
 dependencies = [
     { name = "agentdojo" },
+    { name = "cryptography" },
     { name = "mcp" },
 ]
 
@@ -1741,6 +1742,7 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "agentdojo", specifier = "==0.1.35" },
+    { name = "cryptography", specifier = ">=50.0.2" },
     { name = "mcp", specifier = "==2.3.0" },
 ]
 

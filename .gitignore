@@ -7,5 +7,6 @@ __pycache__/
 runs/
 audit/
 .sentinel/
+.keys/
 *.log
 dist/

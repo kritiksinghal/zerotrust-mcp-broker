@@ -1,3 +1,3 @@
 # Credits
 
-AI assistance (OpenAI Codex) was used to review the Sentinel Sandbox kit, implement the broker policy and audit modules, and write the tests, beginner-facing documentation, root README, and Bronze runner script. No third-party libraries or models were added.
+AI assistance (OpenAI Codex) was used to review the Sentinel Sandbox kit, implement the broker policy and signed audit modules, and write tests and beginner-facing documentation. The audit upgrade uses the existing cryptography library from the project lockfile. No models were added.

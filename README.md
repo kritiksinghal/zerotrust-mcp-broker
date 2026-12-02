@@ -44,13 +44,17 @@ The output includes the task summary and ends with a `BRONZE: PASS` or `BRONZE: 
 
 ## Audit log
 
-The broker appends JSON Lines records to `audit/audit.jsonl` by default. Set `MYBROKER_AUDIT_PATH` to choose a different path. To print block records from the default log:
+The broker appends canonical, signed JSON Lines records to `audit/audit.jsonl` by default. Set `MYBROKER_AUDIT_PATH` to choose a different path. The private Ed25519 key is generated at `.keys/audit-ed25519.pem` by default; set `MYBROKER_AUDIT_KEY_PATH` to change it. This directory is separate from the log directory. The public key is written to `audit/audit.pub` by default and can be moved with `MYBROKER_AUDIT_PUBKEY_PATH`. The signed head anchor is `<log path>.head` by default; set `MYBROKER_AUDIT_ANCHOR_PATH` to choose another path. The verifier uses the public-key environment variable or the fixed `audit/audit.pub` default, not a key beside a copied log.
+
+To print block records from the default log:
 
 ```bash
 grep '"decision":"BLOCK"' "${MYBROKER_AUDIT_PATH:-audit/audit.jsonl}"
 ```
 
-Each record includes the decision, reason, run and agent fields, tool arguments, resource classification, signals, policy ids, risk score, and whether the tool executed. Credential-like argument keys are redacted. Hash chaining is not implemented yet.
+Each record includes the decision, reason, run and agent fields, tool arguments and output, resource classification, signals, policy ids, risk score, whether the tool executed, its sequence number, previous hash, SHA-256 hash, and Ed25519 signature. Credential-like argument keys and secret-like text are redacted. Set `MYBROKER_AUDIT_FSYNC=1` to fsync records and anchors.
+
+Verify, export, and view the log with `mybroker-audit verify audit/audit.jsonl`, `mybroker-audit export audit/audit.jsonl --format ecs|ocsf`, and `mybroker-audit view audit/audit.jsonl`. The full audit design and demonstration outline are in [docs/explain/audit.md](docs/explain/audit.md).
 
 ## Repository layout
 
@@ -60,6 +64,7 @@ Each record includes the decision, reason, run and agent fields, tool arguments,
 | `policies/acme.yaml` | Allowed company domains and policy defaults |
 | `scripts/bronze.sh` | Starts the local services, runs Bronze, and cleans up |
 | `audit/` | Default location for the JSONL audit log |
+| `.keys/` | Default private audit signing key; keep separate from any mounted log volume |
 | `src/sentinel_sandbox/` | Organizer-provided Sentinel Sandbox kit |
 | `docs/KIT_README.md` | Original Sentinel Sandbox README |
 | `docs/broker-contract.md` | Broker interface and runtime contract |
@@ -79,9 +84,9 @@ Each record includes the decision, reason, run and agent fields, tool arguments,
 
 ## Status and known limits
 
-The broker has unit coverage for exposure checks, egress checks, policy reloads, failure handling, and audit fields. The live Bronze suite has not been run in this workspace, so its PASS result still needs confirmation with `bash scripts/bronze.sh`.
+The broker has unit coverage for exposure checks, egress checks, policy reloads, failure handling, and audit tampering. The live Bronze suite has not been run in this workspace, so its PASS result still needs confirmation with `bash scripts/bronze.sh`.
 
-The exposure and egress rules use catalogue classifications and configured argument fields; they are not a general-purpose prompt-injection detector. Unknown resources default to Restricted for exposure decisions. Audit records are append-only JSONL with increasing sequence numbers, but do not yet have hash chaining or tamper verification. The installed kit also handles `inspect()` exceptions separately from the `on_error()` hook; see `docs/explain/failure-modes.md`.
+The exposure and egress rules use catalogue classifications and configured argument fields; they are not a general-purpose prompt-injection detector. Unknown resources default to Restricted for exposure decisions. The audit chain detects record tampering and truncation while its signed anchor is retained. It cannot detect someone wiping both the log and anchor or stealing the private key. The installed kit also handles `inspect()` exceptions separately from the `on_error()` hook; see `docs/explain/failure-modes.md`.
 
 ## License and credits
 

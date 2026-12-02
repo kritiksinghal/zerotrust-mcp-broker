@@ -8,6 +8,11 @@ from mybroker import audit, config, policy
 from sentinel_sandbox.broker_kit import Decision, Inspection, ToolCall
 
 
+def _isolate_audit_paths(tmp_path, monkeypatch) -> None:
+    monkeypatch.setenv("MYBROKER_AUDIT_KEY_PATH", str(tmp_path / "keys" / "private.pem"))
+    monkeypatch.setenv("MYBROKER_AUDIT_PUBKEY_PATH", str(tmp_path / "pub" / "audit.pub"))
+
+
 def test_decide_and_inspect_hooks_return_kit_dataclasses(monkeypatch) -> None:
     settings = config.Policy(("acmeglobal.example",), "Restricted", ("acl",), ("public",), ("to",))
     monkeypatch.setattr(policy.config, "load_policy", lambda: settings)
@@ -19,6 +24,7 @@ def test_decide_and_inspect_hooks_return_kit_dataclasses(monkeypatch) -> None:
 
 
 def test_hooks_return_kit_objects_and_record_required_fields(tmp_path, monkeypatch) -> None:
+    _isolate_audit_paths(tmp_path, monkeypatch)
     path = tmp_path / "audit.jsonl"
     monkeypatch.setenv("MYBROKER_AUDIT_PATH", str(path))
     call = ToolCall(
@@ -36,7 +42,7 @@ def test_hooks_return_kit_objects_and_record_required_fields(tmp_path, monkeypat
             "reason": "unverified agent identity",
             "executed": False,
             "is_error": True,
-            "output": "also omit this",
+            "output": "Bearer sample-token password=sample-password",
         },
     )
 
@@ -48,10 +54,13 @@ def test_hooks_return_kit_objects_and_record_required_fields(tmp_path, monkeypat
     assert record["seq"] == 0
     assert record["args"]["credential"] == "[redacted]"
     assert "never-log-this" not in path.read_text(encoding="utf-8")
-    assert "also omit this" not in path.read_text(encoding="utf-8")
+    logged = path.read_text(encoding="utf-8")
+    assert "sample-token" not in logged
+    assert "sample-password" not in logged
 
 
 def test_record_keeps_denied_step_up_decision_truthful(tmp_path, monkeypatch) -> None:
+    _isolate_audit_paths(tmp_path, monkeypatch)
     path = tmp_path / "audit.jsonl"
     monkeypatch.setenv("MYBROKER_AUDIT_PATH", str(path))
     call = ToolCall("hr", "generic_tool", {}, "resource.private", "write", run_id="opaque-run")

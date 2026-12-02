@@ -35,6 +35,15 @@ class PolicyConfigError(ValueError):
     """Raised when no valid policy is available."""
 
 
+def _audit_policy_event(event_type: str, reason: str, details: dict[str, Any]) -> None:
+    try:
+        from mybroker.audit import record_policy_event
+
+        record_policy_event(event_type, reason, details)
+    except Exception as exc:  # noqa: BLE001  (policy use must remain safe if audit storage is unavailable)
+        LOGGER.error("Could not record %s audit event: %s", event_type, exc)
+
+
 def _string_list(value: Any, name: str) -> tuple[str, ...]:
     if not isinstance(value, list) or not value or not all(isinstance(item, str) and item.strip() for item in value):
         raise PolicyConfigError(f"{name} must be a non-empty list of strings")
@@ -85,8 +94,23 @@ def load_policy() -> Policy:
             mtime = POLICY_PATH.stat().st_mtime_ns
         except OSError as exc:
             if _cached_policy is not None:
-                LOGGER.error("Cannot stat policy file %s; keeping last valid policy: %s", POLICY_PATH, exc)
+                if _failed_mtime != -1:
+                    LOGGER.error("Cannot stat policy file %s; keeping last valid policy: %s", POLICY_PATH, exc)
+                    _audit_policy_event(
+                        "policy_validation_failure",
+                        "Policy file could not be read; the last valid settings remain active.",
+                        {"error": str(exc)},
+                    )
+                    _failed_mtime = -1
                 return _cached_policy
+            if _failed_mtime != -1:
+                LOGGER.error("Cannot stat policy file %s: %s", POLICY_PATH, exc)
+                _audit_policy_event(
+                    "policy_validation_failure",
+                    "Policy file could not be read and no valid settings are available.",
+                    {"error": str(exc)},
+                )
+                _failed_mtime = -1
             raise PolicyConfigError(f"cannot read policy file {POLICY_PATH}: {exc}") from exc
 
         if _cached_policy is not None and mtime == _cached_mtime:
@@ -101,15 +125,28 @@ def load_policy() -> Policy:
 
             candidate = validate_policy(yaml.safe_load(POLICY_PATH.read_text(encoding="utf-8")))
         except Exception as exc:
+            # A failed mtime is cached so one bad edit is recorded once, not on every call.
+            if _failed_mtime != mtime:
+                LOGGER.error("Invalid policy file %s; keeping last valid policy: %s", POLICY_PATH, exc)
+                _audit_policy_event(
+                    "policy_validation_failure",
+                    "Policy validation failed; the last valid settings remain active.",
+                    {"error": str(exc), "mtime_ns": mtime},
+                )
             _failed_mtime = mtime
-            LOGGER.error("Invalid policy file %s; keeping last valid policy: %s", POLICY_PATH, exc)
             if _cached_policy is not None:
                 return _cached_policy
             raise PolicyConfigError(f"policy file {POLICY_PATH} is invalid: {exc}") from exc
 
+        previous_mtime = _cached_mtime
         _cached_policy = candidate
         _cached_mtime = mtime
         _failed_mtime = None
+        _audit_policy_event(
+            "policy_reload",
+            "Loaded the current valid policy file.",
+            {"mtime_ns": mtime, "reloaded": previous_mtime is not None},
+        )
         return candidate
 
 
