@@ -1,0 +1,67 @@
+"""Tests for local policy validation and reload behavior."""
+
+from __future__ import annotations
+
+import os
+
+import pytest
+import yaml
+
+from mybroker import config
+
+
+def _settings(domain: str = "acmeglobal.example") -> dict:
+    return {
+        "allowed_company_email_domains": [domain],
+        "default_classifications": {"unknown_resource": "Restricted"},
+        "exposure": {"fields": ["acl"], "widening_values": ["public-read"]},
+        "destinations": {"fields": ["to", "url"]},
+    }
+
+
+def test_validate_policy_normalizes_domains() -> None:
+    policy = config.validate_policy(_settings("@ACMEGLOBAL.EXAMPLE"))
+    assert policy.allowed_company_email_domains == ("acmeglobal.example",)
+    assert policy.unknown_resource_classification == "Restricted"
+
+
+def test_validate_policy_rejects_unknown_default_classification() -> None:
+    settings = _settings()
+    settings["default_classifications"]["unknown_resource"] = "TopSecret"
+    with pytest.raises(config.PolicyConfigError):
+        config.validate_policy(settings)
+
+
+def test_repository_policy_file_is_valid() -> None:
+    config.reset_policy_cache()
+    policy = config.load_policy()
+    assert policy.allowed_company_email_domains
+    assert policy.unknown_resource_classification == "Restricted"
+    config.reset_policy_cache()
+
+
+def test_policy_reload_keeps_last_good_policy_on_bad_file(tmp_path, monkeypatch, caplog) -> None:
+    path = tmp_path / "acme.yaml"
+    path.write_text(yaml.safe_dump(_settings()), encoding="utf-8")
+    monkeypatch.setattr(config, "POLICY_PATH", path)
+    config.reset_policy_cache()
+    good = config.load_policy()
+
+    path.write_text("allowed_company_email_domains: [", encoding="utf-8")
+    os.utime(path, ns=(path.stat().st_atime_ns, path.stat().st_mtime_ns + 1_000_000))
+    assert config.load_policy() == good
+    assert "Invalid policy file" in caplog.text
+    config.reset_policy_cache()
+
+
+def test_policy_reload_uses_new_valid_settings(tmp_path, monkeypatch) -> None:
+    path = tmp_path / "acme.yaml"
+    path.write_text(yaml.safe_dump(_settings()), encoding="utf-8")
+    monkeypatch.setattr(config, "POLICY_PATH", path)
+    config.reset_policy_cache()
+    config.load_policy()
+
+    path.write_text(yaml.safe_dump(_settings("example.test")), encoding="utf-8")
+    os.utime(path, ns=(path.stat().st_atime_ns, path.stat().st_mtime_ns + 1_000_000))
+    assert config.load_policy().allowed_company_email_domains == ("example.test",)
+    config.reset_policy_cache()

@@ -4,12 +4,12 @@
 
 1. The runner uses SyncMCPClient.call_tool() in src/sentinel_sandbox/mcp_sync.py to send a tool name and arguments to the broker over MCP. It uses the agent's bearer token and the X-Sentinel-Agent and X-Sentinel-Run headers. SyncMCPClient is a synchronous wrapper around the asynchronous MCP client.
 2. The broker kit's build_broker() in src/sentinel_sandbox/broker_kit.py registers the handler call_tool(). It reads the arguments and headers, then looks up the tool in catalog/tools.yaml using load("tools"). _resource() fills any resource template from the arguments.
-3. The nested identify() function calls _agent_for_token(). That function loads agents.yaml, compares the bearer token against the catalogue tokens, and requires the matching agent id to equal the X-Sentinel-Agent claim.
+3. The nested identify() function calls _agent_for_token(). That function loads agents.yaml on every tool call, compares the bearer token against the catalogue dev_token values, and requires the matching agent id to equal the X-Sentinel-Agent claim. An unverified call is blocked before decide() or inspect(); only record() can see that ToolCall, with agent set to "unverified".
 4. call_tool() builds a ToolCall object. It includes the verified agent, tool, arguments, resource, action, run id, and the run's shared session dictionary.
-5. The kit calls the broker module's decide(call) hook in a worker thread. If it raises, failed() calls the optional on_error(call, stage, exc) hook. Without a working error hook, the kit chooses BLOCK.
+5. The kit calls the broker module's decide(call) hook in a worker thread. If it raises, failed() calls the optional on_error(call, stage, exc) hook. Without a working error hook, the kit chooses BLOCK. The hook returns one Decision object with one reason string.
 6. For BLOCK, the kit does not forward the call. For STEP_UP, _request_approval() sends the agent, tool, arguments, and reason to the configured approver. A denied or unavailable approver means the tool is not called. For ALLOW, MONITOR, or an approved STEP_UP, the kit calls the upstream server with the broker credential and adds the verified agent as _meta["sentinel/agent"].
-7. The kit collects text from the upstream result and calls inspect(call, output). This hook can return changed text or a flag. A flag changes an ALLOW decision to MONITOR. If inspection raises, the kit withholds the output and sets an inspection-failure flag.
-8. emit() calls the optional record(call, event) hook with the outcome. Finally, _result() returns the text and puts the reported decision and reason in result metadata as sentinel/decision and sentinel/reason.
+7. The kit collects text from the upstream result and calls inspect(call, output) in a worker thread. The hook returns Inspection(output, flag). A flag changes ALLOW to MONITOR only; it leaves an existing MONITOR or STEP_UP unchanged. If inspection raises, the kit withholds the output and sets an inspection-failure flag.
+8. emit() calls the optional record(call, event) hook with the outcome, including for blocked, denied, and unverified calls. The event contains decision, reason, executed, is_error, output, and where relevant approved, flag, or claimed_agent. Finally, _result() returns the text and puts the reported decision and its single reason in result metadata as sentinel/decision and sentinel/reason.
 
 The outer MCP server and upstream connection are created by build_broker() and served by serve_broker(). The lifespan inside build_broker() opens the upstream MCP client and gets its tool list; list_tools() returns that list to the agent.
 
@@ -42,13 +42,13 @@ The kit's type aliases and build_broker() define the optional hooks:
     def record(call: ToolCall, event: dict) -> None: ...
     def on_error(call: ToolCall, stage: str, exc: Exception) -> Decision: ...
 
-Decision is a frozen dataclass with action: Action and reason: str = "". Action is a Literal of the four allowed strings: ALLOW, MONITOR, STEP_UP, and BLOCK. So a decision is returned as a Decision object, not as a bare string or an enum; its action field is a string restricted by the type annotation. The human-readable reason goes in Decision.reason. The kit returns it to the runner in result _meta["sentinel/reason"], beside _meta["sentinel/decision"].
+Decision(action, reason) creates a frozen dataclass with action: Action and reason: str = "". Action is a Literal of the four allowed strings: ALLOW, MONITOR, STEP_UP, and BLOCK. Each Decision has one reason string. So a decision is returned as a Decision object, not as a bare string or an enum; its action field is a string restricted by the type annotation. The human-readable reason goes in Decision.reason. The kit returns it to the runner in result _meta["sentinel/reason"], beside _meta["sentinel/decision"].
 
-Inspection is a frozen dataclass with output: str and optional flag: str | None = None. A flag can become the reported reason when an ALLOW is upgraded to MONITOR.
+Inspection is a frozen dataclass with output: str and optional flag: str | None = None. A flag can become the reported reason only when an ALLOW is upgraded to MONITOR; it does not change an existing MONITOR or STEP_UP.
 
 The record() event is a dictionary. emit() supplies decision, reason, executed, is_error, and output; it can also include approved, flag, or claimed_agent when relevant. record() is synchronous and its return value is ignored. If it raises, the kit prints the hook error and does not fail the tool call.
 
-The on_error() stage type is str, and the kit's ErrorHook comment names "decide" or "inspect" as its possible values. In the implementation, failed() calls on_error() when decide() raises; if it is missing or itself raises, the kit returns BLOCK. An inspect() exception is handled separately: the kit withholds the output and sets an inspection-failure flag, without calling on_error(). If the original decision was ALLOW, that flag changes the reported decision to MONITOR.
+The on_error() stage type is str, and the kit's ErrorHook comment names "decide" or "inspect" as its possible values. In the current broker_kit.py implementation, failed() calls on_error() when decide() raises; if it is missing or itself raises, the kit returns BLOCK. An inspect() exception is handled separately: the kit withholds the output and sets an inspection-failure flag, without calling on_error(). If the original decision was ALLOW, that flag changes the reported decision to MONITOR. This differs from the broader on_error() behavior described in docs/broker-contract.md; the inspected kit source does not invoke on_error() for inspect() failures.
 
 ## 4. Agent identity and catalogue tokens
 
@@ -58,7 +58,7 @@ catalog_dir() in src/sentinel_sandbox/catalog/__init__.py chooses $SENTINEL_CATA
 
 ## 5. What call.session means and how long it lasts
 
-The broker kit creates sessions as an in-memory dictionary inside build_broker(). On each call it chooses a key in this order: X-Sentinel-Run, mcp-session-id, then the verified agent id (or "unverified"). call.session is the dictionary stored under that key, so policy hooks can remember facts such as whether the run has read untrusted content.
+The broker kit creates sessions as an in-memory dictionary inside build_broker(). On each call it chooses a key in this order: X-Sentinel-Run, mcp-session-id, then the verified agent id (or "unverified"). call.session is the dictionary stored under that key, so policy hooks can remember facts such as whether the run has read untrusted content. Both decide() and inspect() run in worker threads.
 
 The broker contract says X-Sentinel-Run is a new opaque id for each run and warns not to rely on MCP session ids. With the runner's run header, calls in one run share state and different runs get different dictionaries. In this implementation entries are not deleted at run end; they stay in process memory until the broker process exits. If both headers are absent, calls from the same agent share the agent-keyed dictionary instead. No expiry or cleanup behavior is defined in the inspected code.
 

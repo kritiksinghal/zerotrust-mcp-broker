@@ -1,0 +1,27 @@
+allowed_company_email_domains:
+  - acmeglobal.example
+
+default_classifications:
+  # Unknown runtime resources use the safest classification for exposure changes.
+  unknown_resource: Restricted
+
+exposure:
+  fields:
+    - acl
+    - access
+    - visibility
+  widening_values:
+    - public
+    - public-read
+    - public-read-write
+    - publicly-readable
+    - everyone
+    - "*"
+
+destinations:
+  fields:
+    - to
+    - recipient
+    - url
+    - endpoint
+    - destination
