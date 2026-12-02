@@ -16,6 +16,23 @@ def _settings(domain: str = "acmeglobal.example") -> dict:
         "default_classifications": {"unknown_resource": "Restricted"},
         "exposure": {"fields": ["acl"], "widening_values": ["public-read"]},
         "destinations": {"fields": ["to", "url"]},
+        "external_egress_resource_domains": ["external.feed"],
+        "detection": {
+            "text_limit": 20000,
+            "decode_depth": 3,
+            "injection_threshold": 0.55,
+            "sanitize_threshold": 0.8,
+            "decision_thresholds": {"block": 0.8, "step_up": 0.5, "monitor": 0.25},
+            "outbound_volume_limit": 12000,
+            "fingerprint_min_overlap": 3,
+        },
+        "privilege": {
+            "agent_resource_domains": {"worker": ["resource"]},
+            "critical_resource_domains": ["resource.audit"],
+            "privilege_widening_resource_domains": ["resource.iam"],
+            "privilege_widening_markers": ["admin", "*"],
+            "sensitive_mutation_fields": {"resource.master": ["routing_number"]},
+        },
     }
 
 

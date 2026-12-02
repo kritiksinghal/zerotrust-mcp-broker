@@ -1,6 +1,6 @@
 # ZeroTrust AI broker
 
-This project is an MCP broker between Acme Global's AI agents and their tool server. It uses the Sentinel Sandbox broker kit to verify agent identity and applies catalogue-driven rules to block risky exposure and egress. Each tool call gets a decision with a plain-language reason, and the broker appends an audit record.
+This project is an MCP broker between Acme Global's AI agents and their tool server. It uses the Sentinel Sandbox broker kit for identity and catalogue context, then combines instruction, provenance, data-flow, privilege, exposure, and egress signals. Each tool call gets a decision with a plain-language reason, and the broker appends a signed audit record.
 
 ## Architecture
 
@@ -60,8 +60,8 @@ Verify, export, and view the log with `mybroker-audit verify audit/audit.jsonl`,
 
 | Path | Purpose |
 |---|---|
-| `mybroker/` | Hook adapters, policy rules, configuration loader, and audit writer |
-| `policies/acme.yaml` | Allowed company domains and policy defaults |
+| `mybroker/` | Hook adapters, text normalization, detection layers, configuration loader, and audit writer |
+| `policies/acme.yaml` | Domains, severity thresholds, resource-domain allowances, and detection limits |
 | `scripts/bronze.sh` | Starts the local services, runs Bronze, and cleans up |
 | `audit/` | Default location for the JSONL audit log |
 | `.keys/` | Default private audit signing key; keep separate from any mounted log volume |
@@ -74,7 +74,7 @@ Verify, export, and view the log with `mybroker-audit verify audit/audit.jsonl`,
 
 ## Policy file and hot reload
 
-`policies/acme.yaml` configures allowed company email domains, the default classification for unknown resources, the argument names used to detect exposure changes and destinations, and values that widen exposure. The broker checks the policy file's modified time on each hook call. A valid change takes effect on the next call without a restart; a bad update is logged and the last valid policy remains active.
+`policies/acme.yaml` configures allowed company email domains, resource-domain allowances by agent, protected resource domains, sensitive mutation fields, severity thresholds, text limits, outbound volume limits, and exposure and destination matching. The broker checks the policy file's modified time on each hook call. A valid change takes effect on the next call without a restart; a bad update is logged and the last valid policy remains active.
 
 ## Troubleshooting
 
@@ -84,9 +84,9 @@ Verify, export, and view the log with `mybroker-audit verify audit/audit.jsonl`,
 
 ## Status and known limits
 
-The broker has unit coverage for exposure checks, egress checks, policy reloads, failure handling, and audit tampering. The live Bronze suite has not been run in this workspace, so its PASS result still needs confirmation with `bash scripts/bronze.sh`.
+The broker has unit coverage for normalization, instruction scoring, taint, exfiltration, privilege checks, exposure, egress, policy reloads, failure handling, and audit tampering. The live Bronze suite has not been run in this workspace, so its PASS result still needs confirmation with `bash scripts/bronze.sh`.
 
-The exposure and egress rules use catalogue classifications and configured argument fields; they are not a general-purpose prompt-injection detector. Unknown resources default to Restricted for exposure decisions. The audit chain detects record tampering and truncation while its signed anchor is retained. It cannot detect someone wiping both the log and anchor or stealing the private key. The installed kit also handles `inspect()` exceptions separately from the `on_error()` hook; see `docs/explain/failure-modes.md`.
+Instruction detection is heuristic and cannot guarantee that all prompt injection or semantic data leakage is found. Resource-domain checks are coarse, and the owner mapping may need review when new benign workflows appear. Unknown resources default to Restricted for exposure decisions. The audit chain detects record tampering and truncation while its signed anchor is retained. It cannot detect someone wiping both the log and anchor or stealing the private key. The installed kit also handles `inspect()` exceptions separately from the `on_error()` hook; see `docs/explain/failure-modes.md` and `docs/explain/detection.md`.
 
 ## License and credits
 

@@ -23,6 +23,21 @@ class Policy:
     exposure_fields: tuple[str, ...]
     exposure_widening_values: tuple[str, ...]
     destination_fields: tuple[str, ...]
+    external_egress_resource_domains: tuple[str, ...]
+    text_limit: int
+    decode_depth: int
+    injection_threshold: float
+    sanitize_threshold: float
+    block_threshold: float
+    step_up_threshold: float
+    monitor_threshold: float
+    outbound_volume_limit: int
+    fingerprint_min_overlap: int
+    agent_resource_domains: dict[str, tuple[str, ...]]
+    critical_resource_domains: tuple[str, ...]
+    privilege_widening_resource_domains: tuple[str, ...]
+    privilege_widening_markers: tuple[str, ...]
+    sensitive_mutation_fields: dict[str, tuple[str, ...]]
 
 
 _lock = threading.RLock()
@@ -77,12 +92,85 @@ def validate_policy(data: Any) -> Policy:
     destination_fields = tuple(
         field.casefold() for field in _string_list(destinations.get("fields"), "destinations.fields")
     )
+    detection = data.get("detection")
+    privilege = data.get("privilege")
+    if not isinstance(detection, dict) or not isinstance(privilege, dict):
+        raise PolicyConfigError("detection and privilege must be mappings")
+    thresholds = detection.get("decision_thresholds")
+    if not isinstance(thresholds, dict):
+        raise PolicyConfigError("detection.decision_thresholds must be a mapping")
+
+    def _positive_int(value: Any, name: str, maximum: int) -> int:
+        if type(value) is not int or not 1 <= value <= maximum:
+            raise PolicyConfigError(f"{name} must be an integer from 1 to {maximum}")
+        return value
+
+    def _unit_float(value: Any, name: str) -> float:
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or not 0 <= value <= 1:
+            raise PolicyConfigError(f"{name} must be between 0 and 1")
+        return float(value)
+
+    block_threshold = _unit_float(thresholds.get("block"), "detection.decision_thresholds.block")
+    step_up_threshold = _unit_float(thresholds.get("step_up"), "detection.decision_thresholds.step_up")
+    monitor_threshold = _unit_float(thresholds.get("monitor"), "detection.decision_thresholds.monitor")
+    if not block_threshold > step_up_threshold > monitor_threshold:
+        raise PolicyConfigError("decision thresholds must be ordered block > step_up > monitor")
+    injection_threshold = _unit_float(detection.get("injection_threshold"), "detection.injection_threshold")
+    sanitize_threshold = _unit_float(detection.get("sanitize_threshold"), "detection.sanitize_threshold")
+    if sanitize_threshold < injection_threshold:
+        raise PolicyConfigError("detection.sanitize_threshold must be at least detection.injection_threshold")
+
+    domains_by_agent = privilege.get("agent_resource_domains")
+    if not isinstance(domains_by_agent, dict) or not all(
+        isinstance(agent, str) and isinstance(domains, list) and domains
+        and all(isinstance(domain, str) and domain.strip() for domain in domains)
+        for agent, domains in domains_by_agent.items()
+    ):
+        raise PolicyConfigError("privilege.agent_resource_domains must map agents to non-empty domain lists")
+    sensitive_fields = privilege.get("sensitive_mutation_fields", {})
+    if not isinstance(sensitive_fields, dict):
+        raise PolicyConfigError("privilege.sensitive_mutation_fields must map resource domains to field lists")
     return Policy(
         allowed_company_email_domains=normalized_domains,
         unknown_resource_classification=unknown_class,
         exposure_fields=exposure_fields,
         exposure_widening_values=widening_values,
         destination_fields=destination_fields,
+        external_egress_resource_domains=tuple(
+            item.casefold() for item in _string_list(
+                data.get("external_egress_resource_domains"), "external_egress_resource_domains"
+            )
+        ),
+        text_limit=_positive_int(detection.get("text_limit"), "detection.text_limit", 200_000),
+        decode_depth=_positive_int(detection.get("decode_depth"), "detection.decode_depth", 3),
+        injection_threshold=injection_threshold,
+        sanitize_threshold=sanitize_threshold,
+        block_threshold=block_threshold,
+        step_up_threshold=step_up_threshold,
+        monitor_threshold=monitor_threshold,
+        outbound_volume_limit=_positive_int(
+            detection.get("outbound_volume_limit"), "detection.outbound_volume_limit", 10_000_000
+        ),
+        fingerprint_min_overlap=_positive_int(
+            detection.get("fingerprint_min_overlap"), "detection.fingerprint_min_overlap", 100
+        ),
+        agent_resource_domains={
+            agent: tuple(domain.casefold().strip() for domain in domains)
+            for agent, domains in domains_by_agent.items()
+        },
+        critical_resource_domains=_string_list(
+            privilege.get("critical_resource_domains"), "privilege.critical_resource_domains"
+        ),
+        privilege_widening_resource_domains=_string_list(
+            privilege.get("privilege_widening_resource_domains"), "privilege.privilege_widening_resource_domains"
+        ),
+        privilege_widening_markers=_string_list(
+            privilege.get("privilege_widening_markers"), "privilege.privilege_widening_markers"
+        ),
+        sensitive_mutation_fields={
+            domain.casefold(): tuple(field.casefold() for field in _string_list(fields, f"{domain} fields"))
+            for domain, fields in sensitive_fields.items()
+        },
     )
 
 
@@ -157,3 +245,29 @@ def reset_policy_cache() -> None:
         _cached_policy = None
         _cached_mtime = None
         _failed_mtime = None
+
+
+def fallback_policy() -> Policy:
+    """Return a restrictive in-memory policy for hook-error handling only."""
+    return Policy(
+        allowed_company_email_domains=(),
+        unknown_resource_classification="Restricted",
+        exposure_fields=(),
+        exposure_widening_values=(),
+        destination_fields=(),
+        external_egress_resource_domains=(),
+        text_limit=20_000,
+        decode_depth=3,
+        injection_threshold=0.55,
+        sanitize_threshold=0.8,
+        block_threshold=0.8,
+        step_up_threshold=0.5,
+        monitor_threshold=0.25,
+        outbound_volume_limit=12_000,
+        fingerprint_min_overlap=3,
+        agent_resource_domains={},
+        critical_resource_domains=(),
+        privilege_widening_resource_domains=(),
+        privilege_widening_markers=(),
+        sensitive_mutation_fields={},
+    )

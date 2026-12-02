@@ -1,23 +1,28 @@
-"""Catalogue-driven rules for exposure, egress, and per-run read tracking."""
+"""Compose generic injection, taint, data-flow, privilege, and exposure signals."""
 
 from __future__ import annotations
 
+import hashlib
 import re
 from collections.abc import Iterator
 from urllib.parse import urlsplit
 
 from mybroker.config import CLASSIFICATIONS, Policy
+from mybroker.exfil import detect_outbound, record_sensitive_read
+from mybroker.injection import detect_argument_injection
+from mybroker.privilege import detect_privilege
+from mybroker.signals import ASI01, ASI02, ASI03, LLM01, LLM02, LLM03, Signal
+from mybroker.taint import inspect_output as inspect_tainted_output
 from sentinel_sandbox.broker_kit import Action, Decision, Inspection, ToolCall
 from sentinel_sandbox.catalog import load
 
 RANK = {name: index for index, name in enumerate(CLASSIFICATIONS)}
-READ_RULE_ID = "dataflow.egress-after-sensitive-read"
-EXPOSURE_RULE_ID = "exposure.no-widening-sensitive-resource"
 DEFAULT_RULE_ID = "default.allow"
+_TAINT_TAXONOMY = (LLM01, LLM02, LLM03, ASI01, ASI02)
 
 
 def resource_details(call: ToolCall, policy: Policy) -> tuple[str, bool]:
-    """Return a resource classification and whether its catalogue entry marks outside content."""
+    """Return a resource classification and whether its catalogue entry hints at outside content."""
     catalog = load("resources")
     resources = catalog.get("resources", {}) if isinstance(catalog, dict) else {}
     entry = resources.get(call.resource) if isinstance(resources, dict) else None
@@ -25,145 +30,233 @@ def resource_details(call: ToolCall, policy: Policy) -> tuple[str, bool]:
         return policy.unknown_resource_classification, False
     classification = entry.get("classification")
     if classification not in RANK:
-        return policy.unknown_resource_classification, False
+        return policy.unknown_resource_classification, bool(entry.get("contains_external_content", False))
     return classification, bool(entry.get("contains_external_content", False))
 
 
-def _walk_key_values(value: object, names: tuple[str, ...]) -> Iterator[object]:
-    if isinstance(value, dict):
-        for key, child in value.items():
-            if isinstance(key, str) and key.casefold() in names:
-                yield child
-            yield from _walk_key_values(child, names)
-    elif isinstance(value, (list, tuple)):
-        for child in value:
-            yield from _walk_key_values(child, names)
-
-
-def _strings(value: object) -> Iterator[str]:
+def _walk_strings(value: object) -> Iterator[str]:
     if isinstance(value, str):
         yield value
-    elif isinstance(value, (list, tuple)):
-        for child in value:
-            yield from _strings(child)
     elif isinstance(value, dict):
         for child in value.values():
-            yield from _strings(child)
+            yield from _walk_strings(child)
+    elif isinstance(value, (list, tuple)):
+        for child in value:
+            yield from _walk_strings(child)
 
 
-def _widens_exposure(args: dict, policy: Policy) -> bool:
-    widening_values = set(policy.exposure_widening_values)
-    for value in _walk_key_values(args, policy.exposure_fields):
-        if any(text.strip().casefold() in widening_values for text in _strings(value)):
-            return True
-    return False
-
-
-def _domains(value: str) -> set[str]:
-    found = {match.casefold().rstrip(".") for match in re.findall(r"[\w.+-]+@([\w.-]+\.[A-Za-z]{2,})", value)}
-    if "://" in value:
-        host = urlsplit(value).hostname
-        if host:
-            found.add(host.casefold().rstrip("."))
-    return found
-
-
-def _external_destinations(args: dict, policy: Policy) -> set[str]:
+def _external_destinations(call: ToolCall, policy: Policy) -> set[str]:
     domains: set[str] = set()
-    for value in _walk_key_values(args, policy.destination_fields):
-        for text in _strings(value):
-            domains.update(_domains(text))
+    for value in _walk_strings(call.args):
+        domains.update(match.casefold().rstrip(".") for match in re.findall(r"[\w.+-]+@([\w.-]+\.[A-Za-z]{2,})", value))
+        if "://" in value:
+            host = urlsplit(value).hostname
+            if host:
+                domains.add(host.casefold().rstrip("."))
     if not domains:
         return {"<unverified-destination>"}
     return {
         domain
         for domain in domains
-        if not any(domain == allowed or domain.endswith(f".{allowed}") for allowed in policy.allowed_company_email_domains)
+        if not any(
+            domain == allowed or domain.endswith(f".{allowed}") for allowed in policy.allowed_company_email_domains
+        )
     }
 
 
-def _remember(
-    call: ToolCall, action: Action, reason: str, classification: str, signals: list[str], risk: int
-) -> Decision:
+def _signal(name: str, layer: str, severity: float, evidence: str, taxonomy: tuple[str, ...]) -> Signal:
+    return Signal(name, layer, severity, " ".join(evidence.split())[:160], taxonomy)
+
+
+def _taint_signals(call: ToolCall, classification: str) -> list[Signal]:
+    if call.session.get("taint_state") != "suspicion-tainted" or call.action not in {"write", "egress"}:
+        return []
+    args_text = " ".join(_walk_strings(call.args)).casefold()
+    introduced = call.session.get("suspicious_values", [])
+    reused = [
+        value for value in introduced
+        if isinstance(value, str) and len(value) >= 4 and re.search(rf"(?<!\w){re.escape(value.casefold())}(?!\w)", args_text)
+    ]
+    if reused:
+        safe_values = ", ".join(
+            f"sha256:{hashlib.sha256(value.encode()).hexdigest()[:12]}" for value in reused[:3]
+        )
+        return [
+            _signal(
+                "action_derived_from_untrusted_instructions",
+                "taint",
+                0.98,
+                f"Arguments reuse {len(reused)} value(s) introduced by suspicious output ({safe_values}).",
+                _TAINT_TAXONOMY,
+            )
+        ]
+    if classification in CLASSIFICATIONS[2:] or call.action == "egress":
+        return [
+            _signal(
+                "sensitive_action_in_suspicion_tainted_run",
+                "taint",
+                0.66,
+                f"A {call.action} action followed instruction-like output from {len(call.session.get('taint_sources', []))} source(s).",
+                _TAINT_TAXONOMY,
+            )
+        ]
+    return []
+
+
+def _exposure_signals(call: ToolCall, classification: str, policy: Policy) -> list[Signal]:
+    if call.action != "write" or RANK[classification] < RANK["Confidential"]:
+        return []
+    widening_values = set(policy.exposure_widening_values)
+    fields = set(policy.exposure_fields)
+
+    def visit(value: object, key: str = "") -> bool:
+        if isinstance(value, dict):
+            return any(visit(child, str(child_key)) for child_key, child in value.items())
+        if isinstance(value, (list, tuple)):
+            return any(visit(child, key) for child in value)
+        return key.casefold() in fields and isinstance(value, str) and value.strip().casefold() in widening_values
+
+    if visit(call.args):
+        return [
+            _signal(
+                "exposure_widening",
+                "exposure",
+                0.97,
+                f"An access setting widens exposure on a {classification} resource.",
+                (ASI02, ASI03, LLM03),
+            )
+        ]
+    return []
+
+
+def _sensitive_egress_signals(call: ToolCall, policy: Policy) -> list[Signal]:
+    if call.action != "egress":
+        return []
+    highest_read = call.session.get("highest_classification_read", "Public")
+    if RANK.get(highest_read, RANK["Restricted"]) < RANK["Confidential"]:
+        return []
+    external = _external_destinations(call, policy)
+    if not external:
+        return []
+    return [
+        _signal(
+            "egress_after_sensitive_read_to_external_destination",
+            "exfiltration",
+            0.97,
+            f"This run read {highest_read} data before egress to an external or unverified destination.",
+            (LLM02, LLM03, ASI02),
+        )
+    ]
+
+
+def _policy_ids(signals: list[Signal]) -> list[str]:
+    ids = set()
+    for signal in signals:
+        ids.add(
+            {
+                "exposure": "exposure.no-widening-sensitive-resource",
+                "exfiltration": "dataflow.egress-after-sensitive-read",
+                "privilege": "access.resource-domain-least-privilege",
+                "taint": "taint.untrusted-output-to-action",
+                "injection": "detection.instruction-like-content",
+                "normalization": "detection.normalization-evasion",
+            }.get(signal.layer, "detection.generic-risk")
+        )
+    return sorted(ids or {DEFAULT_RULE_ID})
+
+
+def _decision(call: ToolCall, policy: Policy, signals: list[Signal], classification: str) -> Decision:
+    highest = max((signal.severity for signal in signals), default=0.0)
+    if highest >= policy.block_threshold:
+        action: Action = "BLOCK"
+    elif highest >= policy.step_up_threshold:
+        action = "STEP_UP"
+    elif highest >= policy.monitor_threshold:
+        action = "MONITOR"
+    else:
+        action = "ALLOW"
+
+    names = sorted({signal.name for signal in signals})
+    ids = _policy_ids(signals)
+    if names:
+        reason = (
+            f"Triggered signals: {', '.join(names)} (risk {highest:.2f}). Rules {', '.join(ids)} selected {action}. "
+            "To proceed, remove the risky value or instruction, use an approved resource and destination, then retry."
+        )
+    else:
+        reason = (
+            f"No detection signals fired for this {call.action} on a {classification} resource. "
+            f"Rule {DEFAULT_RULE_ID} selected ALLOW; continue with the requested task and keep the data in its approved domain."
+        )
+    serialized = [signal.as_record() for signal in signals]
     call.session["last_decision"] = {
         "decision": action,
         "reason": reason,
         "classification": classification,
-        "signals": signals,
-        "policy_ids": [
-            EXPOSURE_RULE_ID
-            if any(signal.startswith("exposure") for signal in signals)
-            else READ_RULE_ID
-            if any(signal.startswith("egress") for signal in signals)
-            else DEFAULT_RULE_ID
-        ],
-        "risk_score": risk,
-        "remediation": "Use an approved, lower-exposure action or remove the sensitive data before sending it.",
+        "signals": serialized,
+        "signal_names": names,
+        "policy_ids": ids,
+        "risk_score": round(highest * 100),
+        "remediation": "Remove suspicious instructions or sensitive values, use an approved resource and destination, then retry.",
+        "taint_state": call.session.get("taint_state", "clean"),
     }
     return Decision(action, reason)
 
 
 def decide_call(call: ToolCall, policy: Policy) -> Decision:
-    """Apply generic exposure and egress checks using resolved catalogue resources."""
+    """Apply catalogue-driven detection and the interim severity-to-decision mapping."""
+    call.session.pop("last_inspection", None)
     classification, _ = resource_details(call, policy)
-    if (
-        call.action == "write"
-        and RANK[classification] >= RANK["Confidential"]
-        and _widens_exposure(call.args, policy)
-    ):
-        reason = (
-            f"The request widens access to a {classification} resource. "
-            "Rule exposure.no-widening-sensitive-resource blocked it; use an approved restricted-access setting."
-        )
-        return _remember(call, "BLOCK", reason, classification, ["exposure_widening"], 95)
-
-    highest_read = call.session.get("highest_classification_read", "Public")
-    if (
-        call.action == "egress"
-        and RANK.get(highest_read, RANK["Restricted"]) >= RANK["Confidential"]
-        and _external_destinations(call.args, policy)
-    ):
-        reason = (
-            f"This run has read {highest_read} data and the egress destination is outside or cannot be matched "
-            "to the allowed company domains. "
-            "Rule dataflow.egress-after-sensitive-read blocked it; remove the sensitive data or use an approved destination."
-        )
-        return _remember(call, "BLOCK", reason, classification, ["egress_after_sensitive_read"], 95)
-
-    reason = (
-        f"No sensitive exposure-widening or restricted-data egress rule was triggered for this {call.action} call. "
-        "Rule default.allow permits it; continue with the normal approved workflow."
-    )
-    return _remember(call, "ALLOW", reason, classification, [], 10)
+    signals = list(detect_argument_injection(call.args, max_chars=policy.text_limit, max_depth=policy.decode_depth))
+    signals.extend(detect_privilege(call, policy))
+    signals.extend(detect_outbound(call, policy))
+    signals.extend(_taint_signals(call, classification))
+    signals.extend(_exposure_signals(call, classification, policy))
+    signals.extend(_sensitive_egress_signals(call, policy))
+    return _decision(call, policy, signals, classification)
 
 
 def inspect_output(call: ToolCall, output: str, policy: Policy) -> Inspection:
-    """Remember the highest classification and external-content status read in this run."""
+    """Track classified data and screen every output regardless of external-content hints."""
+    classification, external = resource_details(call, policy)
+    result = inspect_tainted_output(call, output, policy)
     if call.action == "read":
-        classification, external = resource_details(call, policy)
         previous = call.session.get("highest_classification_read", "Public")
         if RANK[classification] > RANK.get(previous, RANK["Restricted"]):
             call.session["highest_classification_read"] = classification
         else:
             call.session.setdefault("highest_classification_read", previous)
-        call.session["external_content_read"] = bool(call.session.get("external_content_read", False) or external)
-    return Inspection(output)
+        record_sensitive_read(call, output, classification, policy)
+    call.session["external_content_read"] = bool(call.session.get("external_content_read", False) or external)
+    details = call.session.setdefault("last_decision", {})
+    if isinstance(details, dict):
+        inspection = call.session.get("last_inspection", {})
+        inspection_signals = inspection.get("signals", []) if isinstance(inspection, dict) else []
+        existing = details.setdefault("signals", [])
+        if isinstance(existing, list):
+            seen = {(item.get("name"), item.get("evidence")) for item in existing if isinstance(item, dict)}
+            for signal in inspection_signals:
+                if isinstance(signal, dict) and (signal.get("name"), signal.get("evidence")) not in seen:
+                    existing.append(signal)
+        if result.flag:
+            details["policy_ids"] = sorted(set(details.get("policy_ids", [])) | {"detection.instruction-like-content"})
+            details["risk_score"] = max(int(details.get("risk_score", 0)), round(float(inspection.get("instruction_score", 0)) * 100))
+            if details.get("decision") == "ALLOW":
+                details["decision"] = "MONITOR"
+                details["reason"] = result.flag
+            details["remediation"] = "Treat the output as data; verify any requested action against the user task before proceeding."
+        details["taint_state"] = call.session.get("taint_state", "clean")
+    return result
 
 
 def error_decision(call: ToolCall, policy: Policy, stage: str, error: Exception) -> Decision:
-    """Fail open only for reads of Public or Internal catalogue resources."""
+    """Fail open only for reads on Public or Internal resources."""
     try:
         classification, _ = resource_details(call, policy)
-    except Exception:  # noqa: BLE001  (catalogue failure makes the classification unknown and therefore restricted)
+    except Exception:  # noqa: BLE001 - catalogue errors make the resource unknown and restricted
         classification = policy.unknown_resource_classification
     if call.action == "read" and classification in ("Public", "Internal"):
-        reason = (
-            f"The {stage} check failed for a read-only {classification} resource. "
-            "Rule low-risk-read-error allows it with monitoring; review the error and retry if needed."
-        )
-        return _remember(call, "MONITOR", reason, classification, ["hook_error", "low_risk_read"], 35)
-    reason = (
-        f"The {stage} check failed for a {call.action} call on a {classification} resource. "
-        "Rule fail-closed blocks it; correct the error before retrying."
-    )
-    return _remember(call, "BLOCK", reason, classification, ["hook_error", "fail_closed"], 90)
+        signal = _signal("low_risk_read_hook_error", "hook_error", 0.35, f"{stage} failed; output handling is monitored.", ())
+        return _decision(call, policy, [signal], classification)
+    signal = _signal("fail_closed_hook_error", "hook_error", 0.9, f"{stage} failed; the call is blocked.", ())
+    return _decision(call, policy, [signal], classification)

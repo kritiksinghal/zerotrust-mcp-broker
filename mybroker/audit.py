@@ -316,6 +316,26 @@ def record_event(call: ToolCall, event: dict) -> None:
         risk_score = details.get("risk_score", 0)
         classification = details.get("classification", "UNSURE")
         reason = str(event.get("reason") or details.get("reason") or "")
+    inspection = call.session.get("last_inspection", {})
+    if call.agent == "unverified" or not isinstance(inspection, dict):
+        inspection = {}
+    if call.agent != "unverified":
+        inspection_signals = inspection.get("signals", [])
+        if isinstance(inspection_signals, list):
+            known = {
+                (item.get("name"), item.get("evidence"))
+                for item in signals
+                if isinstance(item, dict)
+            }
+            signals = list(signals) if isinstance(signals, list) else []
+            signals.extend(
+                item
+                for item in inspection_signals
+                if isinstance(item, dict) and (item.get("name"), item.get("evidence")) not in known
+            )
+        if inspection.get("instruction_score", 0):
+            policy_ids = sorted(set(policy_ids or []) | {"detection.instruction-like-content"})
+            risk_score = max(int(risk_score or 0), round(float(inspection["instruction_score"]) * 100))
     record = {
         "ts": time.time(),
         "run_id": call.run_id,
@@ -333,9 +353,13 @@ def record_event(call: ToolCall, event: dict) -> None:
         "risk_score": risk_score,
         "remediation": details.get("remediation", "Review the recorded outcome before retrying."),
         "external_content_read": bool(call.session.get("external_content_read", False)),
+        "taint_state": call.session.get("taint_state", "clean"),
         "executed": bool(event.get("executed", False)),
         "is_error": bool(event.get("is_error", False)),
     }
+    record["output_modified"] = bool(inspection.get("output_modified", False))
+    record["sanitized_segments"] = inspection.get("sanitized_segments", 0)
+    record["inspection_score"] = inspection.get("instruction_score", 0)
     for field in ("approved", "flag", "claimed_agent"):
         if field in event:
             record[field] = _clean(event[field], field)

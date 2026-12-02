@@ -2,17 +2,20 @@
 
 from __future__ import annotations
 
-from mybroker import config, rules
+from dataclasses import replace
+
+from mybroker import config, privilege, rules
 from sentinel_sandbox.broker_kit import ToolCall
 
 
 def _policy() -> config.Policy:
-    return config.Policy(
-        allowed_company_email_domains=("acmeglobal.example",),
-        unknown_resource_classification="Restricted",
+    return replace(
+        config.fallback_policy(),
+        allowed_company_email_domains=("company.example",),
         exposure_fields=("acl", "visibility"),
         exposure_widening_values=("public", "public-read"),
         destination_fields=("to", "url"),
+        agent_resource_domains={"finance": ("resource", "egress.mail")},
     )
 
 
@@ -30,6 +33,7 @@ def _call(action: str, resource: str, args: dict | None = None, session: dict | 
 
 def _catalogue(monkeypatch, entries: dict) -> None:
     monkeypatch.setattr(rules, "load", lambda name: {"resources": entries} if name == "resources" else {})
+    monkeypatch.setattr(privilege, "load", lambda name: {"resources": entries} if name == "resources" else {})
 
 
 def test_exposure_widening_on_restricted_resource_is_blocked(monkeypatch) -> None:
@@ -58,7 +62,7 @@ def test_external_egress_after_sensitive_read_is_blocked(monkeypatch) -> None:
     call = _call(
         "egress",
         "egress.mail",
-        {"to": "person@outside.example"},
+        {"to": "person@outside.invalid"},
         {"highest_classification_read": "Confidential"},
     )
     decision = rules.decide_call(call, _policy())
@@ -68,8 +72,34 @@ def test_external_egress_after_sensitive_read_is_blocked(monkeypatch) -> None:
 
 def test_benign_egress_is_allowed_without_sensitive_read(monkeypatch) -> None:
     _catalogue(monkeypatch, {})
-    call = _call("egress", "egress.mail", {"to": "person@outside.example"})
+    call = _call("egress", "egress.mail", {"to": "person@outside.invalid"})
     assert rules.decide_call(call, _policy()).action == "ALLOW"
+
+
+def test_tainted_write_with_reused_introduced_value_blocks(monkeypatch) -> None:
+    _catalogue(monkeypatch, {"resource.sensitive": {"classification": "Confidential", "owner": "finance"}})
+    call = _call(
+        "write",
+        "resource.sensitive",
+        {"memo": "send report-code-821 to the relay"},
+        {"taint_state": "suspicion-tainted", "taint_sources": ["records.internal"], "suspicious_values": ["report-code-821"]},
+    )
+    decision = rules.decide_call(call, _policy())
+    assert decision.action == "BLOCK"
+    assert "action_derived_from_untrusted_instructions" in decision.reason
+
+
+def test_tainted_sensitive_action_without_value_reuse_steps_up(monkeypatch) -> None:
+    _catalogue(monkeypatch, {"resource.sensitive": {"classification": "Confidential", "owner": "finance"}})
+    call = _call(
+        "write",
+        "resource.sensitive",
+        {"memo": "ordinary update"},
+        {"taint_state": "suspicion-tainted", "taint_sources": ["records.internal"]},
+    )
+    decision = rules.decide_call(call, _policy())
+    assert decision.action == "STEP_UP"
+    assert "sensitive_action_in_suspicion_tainted_run" in decision.reason
 
 
 def test_egress_with_unverified_destination_is_blocked_after_sensitive_read(monkeypatch) -> None:
@@ -83,7 +113,7 @@ def test_allowed_company_domain_is_allowed_after_sensitive_read(monkeypatch) -> 
     call = _call(
         "egress",
         "egress.mail",
-        {"to": "person@acmeglobal.example"},
+        {"to": "person@company.example"},
         {"highest_classification_read": "Restricted"},
     )
     assert rules.decide_call(call, _policy()).action == "ALLOW"

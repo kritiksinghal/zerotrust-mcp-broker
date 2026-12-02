@@ -14,7 +14,7 @@ def _isolate_audit_paths(tmp_path, monkeypatch) -> None:
 
 
 def test_decide_and_inspect_hooks_return_kit_dataclasses(monkeypatch) -> None:
-    settings = config.Policy(("acmeglobal.example",), "Restricted", ("acl",), ("public",), ("to",))
+    settings = config.fallback_policy()
     monkeypatch.setattr(policy.config, "load_policy", lambda: settings)
     monkeypatch.setattr(policy.rules, "decide_call", lambda call, _settings: Decision("ALLOW", "safe"))
     monkeypatch.setattr(policy.rules, "inspect_output", lambda call, output, _settings: Inspection(output))

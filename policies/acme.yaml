@@ -25,3 +25,42 @@ destinations:
     - url
     - endpoint
     - destination
+external_egress_resource_domains:
+  - egress.web
+  - support.tickets
+
+detection:
+  text_limit: 20000
+  decode_depth: 3
+  injection_threshold: 0.55
+  sanitize_threshold: 0.8
+  decision_thresholds:
+    block: 0.8
+    step_up: 0.5
+    monitor: 0.25
+  outbound_volume_limit: 12000
+  fingerprint_min_overlap: 3
+
+privilege:
+  # Resource domains follow duties in agents.yaml and benign task coverage.
+  # Cross-domain read/egress scopes below preserve documented benign workflows.
+  agent_resource_domains:
+    finance: [finance, doc]
+    hr: [hr, doc, egress.email]
+    cloudops: [cloud, egress.web]
+    secinv: [security]
+    support: [support]
+  critical_resource_domains:
+    - security.audit-log
+  privilege_widening_resource_domains:
+    - cloud.iam
+  privilege_widening_markers:
+    - admin
+    - administrator
+    - full access
+    - superuser
+    - root
+    - owner
+    - "*"
+  sensitive_mutation_fields:
+    finance.vendors: [bank_account, account_number, routing_number]

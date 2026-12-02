@@ -21,13 +21,7 @@ def on_error(call: ToolCall, stage: str, exc: Exception) -> Decision:
     try:
         policy = config.load_policy()
     except config.PolicyConfigError:
-        policy = config.Policy(
-            allowed_company_email_domains=(),
-            unknown_resource_classification="Restricted",
-            exposure_fields=(),
-            exposure_widening_values=(),
-            destination_fields=(),
-        )
+        policy = config.fallback_policy()
     return rules.error_decision(call, policy, stage, exc)
 
 

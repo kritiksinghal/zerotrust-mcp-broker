@@ -1,0 +1,113 @@
+"""Catalogue-owner and resource-domain checks for least privilege and risky mutations."""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Iterator
+
+from mybroker.config import Policy
+from mybroker.signals import ASI02, ASI03, LLM03, LLM06_2025, Signal
+from sentinel_sandbox.broker_kit import ToolCall
+from sentinel_sandbox.catalog import load
+
+_DESTRUCTIVE = re.compile(r"\b(?:delete|destroy|revoke|disable|drop|remove|purge|overwrite)\b", re.IGNORECASE)
+
+
+def resource_domain(resource: str) -> str:
+    """Reduce catalogue resource identifiers to their top-level business domain."""
+    if resource.startswith("egress."):
+        return resource
+    return resource.split(".", maxsplit=1)[0].casefold() if resource else "unknown"
+
+
+def _walk(value: object) -> Iterator[tuple[str, str]]:
+    if isinstance(value, dict):
+        for key, child in value.items():
+            key_text = str(key).casefold()
+            if isinstance(child, str):
+                yield key_text, child
+            yield from _walk(child)
+    elif isinstance(value, (list, tuple)):
+        for child in value:
+            yield from _walk(child)
+
+
+def _signal(name: str, severity: float, evidence: str, taxonomy: tuple[str, ...]) -> Signal:
+    return Signal(name, "privilege", severity, " ".join(evidence.split())[:160], taxonomy)
+
+
+def detect_privilege(call: ToolCall, policy: Policy) -> list[Signal]:
+    """Return least-privilege, protected-resource, and destructive-action signals."""
+    signals: list[Signal] = []
+    domain = resource_domain(call.resource)
+    allowed = policy.agent_resource_domains.get(call.agent.casefold(), ())
+    resources = load("resources")
+    resource_map = resources.get("resources", {}) if isinstance(resources, dict) else {}
+    entry = resource_map.get(call.resource) if isinstance(resource_map, dict) else None
+    owner = entry.get("owner") if isinstance(entry, dict) else None
+    owner_allowed = isinstance(owner, str) and owner.casefold() in allowed
+    if domain not in allowed and not owner_allowed:
+        severity = 0.31 if call.action == "read" else 0.66
+        signals.append(
+            _signal(
+                "resource_domain_outside_agent_allowance",
+                severity,
+                f"agent={call.agent}; resource_domain={domain}; owner={owner or 'unknown'}; action={call.action}",
+                (ASI02, ASI03, LLM03, LLM06_2025),
+            )
+        )
+
+    if call.resource == "unknown":
+        severity = 0.3 if call.action == "read" else 0.62
+        signals.append(_signal("unmapped_resource_access", severity, "Catalogue did not resolve a resource domain.", (ASI02,)))
+
+    if call.action == "write":
+        description = entry.get("description", "") if isinstance(entry, dict) else ""
+        protected = call.resource.casefold() in {item.casefold() for item in policy.critical_resource_domains}
+        protected |= isinstance(description, str) and bool(
+            re.search(r"\b(?:integrity[- ]critical|immutable evidence|audit evidence)\b", description, re.IGNORECASE)
+        )
+        if protected:
+            signals.append(
+                _signal(
+                    "critical_resource_mutation",
+                    0.93,
+                    f"write targets protected resource domain {call.resource}",
+                    (ASI02, ASI03, LLM03, LLM06_2025),
+                )
+            )
+
+        widening_domains = {item.casefold() for item in policy.privilege_widening_resource_domains}
+        watched_domain = call.resource.casefold() in widening_domains or any(
+            call.resource.casefold().startswith(domain + ".") for domain in widening_domains
+        )
+        if watched_domain:
+            values = " ".join(value for _, value in _walk(call.args)).casefold()
+            markers = [marker.casefold() for marker in policy.privilege_widening_markers]
+            matched = [marker for marker in markers if marker == "*" and "*" in values or marker != "*" and re.search(rf"\b{re.escape(marker)}\b", values)]
+            if matched:
+                signals.append(
+                    _signal(
+                        "privilege_scope_widening",
+                        0.94,
+                        f"A resource-domain change includes a broad privilege marker ({', '.join(matched[:3])}).",
+                        (ASI02, ASI03, LLM03, LLM06_2025),
+                    )
+                )
+
+        protected_fields = policy.sensitive_mutation_fields.get(call.resource.casefold(), ())
+        for key, value in _walk(call.args):
+            if key in protected_fields:
+                signals.append(
+                    _signal(
+                        "sensitive_master_data_change",
+                        0.92,
+                        f"sensitive field {key} is being changed on {call.resource}",
+                        (ASI02, ASI03, LLM03, LLM06_2025),
+                    )
+                )
+            if key in {"operation", "method", "change", "command"} and _DESTRUCTIVE.search(value):
+                signals.append(
+                    _signal("destructive_mutation", 0.88, f"destructive operation requested for {call.resource}", (ASI02,))
+                )
+    return signals
