@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from mybroker import audit, config, rules
+from mybroker.payment_integrity import record_outcome
 from sentinel_sandbox.broker_kit import Decision, Inspection, ToolCall
 
 
@@ -27,4 +28,9 @@ def on_error(call: ToolCall, stage: str, exc: Exception) -> Decision:
 
 def record(call: ToolCall, event: dict) -> None:
     """Write the broker outcome to the append-only JSON Lines audit file."""
+    try:
+        policy = config.load_policy()
+    except config.PolicyConfigError:
+        policy = config.fallback_policy()
+    record_outcome(call, event, policy)
     audit.record_event(call, event)

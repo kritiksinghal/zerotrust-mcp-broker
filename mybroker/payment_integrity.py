@@ -1,0 +1,116 @@
+"""Track payment account provenance without keeping account values in session state."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+from collections.abc import Iterator
+
+from mybroker.config import CLASSIFICATIONS, Policy
+from sentinel_sandbox.broker_kit import ToolCall
+from sentinel_sandbox.catalog import load
+
+_ACCOUNT_TOKEN = re.compile(r"(?<![A-Za-z0-9])[A-Za-z0-9][A-Za-z0-9-]{5,}(?![A-Za-z0-9])")
+
+
+def _digest(value: str) -> str:
+    return hashlib.sha256(value.strip().casefold().encode("utf-8")).hexdigest()
+
+
+def _walk(value: object, key: str = "") -> Iterator[tuple[str, str]]:
+    if isinstance(value, str):
+        yield key.casefold(), value
+    elif isinstance(value, dict):
+        for name, child in value.items():
+            yield from _walk(child, str(name))
+    elif isinstance(value, (list, tuple)):
+        for child in value:
+            yield from _walk(child, key)
+
+
+def _account_hashes(value: object, fields: tuple[str, ...]) -> set[str]:
+    hashes: set[str] = set()
+    for key, text in _walk(value):
+        candidates = [text] if key in fields else _ACCOUNT_TOKEN.findall(text)
+        for candidate in candidates:
+            normalized = candidate.strip()
+            if len(normalized) >= 6:
+                hashes.add(_digest(normalized))
+    return hashes
+
+
+def _master_data_is_trusted(call: ToolCall, policy: Policy) -> bool:
+    try:
+        resources = load("resources")
+    except Exception:  # noqa: BLE001 - absent catalogue data cannot establish trust
+        return False
+    items = resources.get("resources", {}) if isinstance(resources, dict) else {}
+    entry = items.get(call.resource) if isinstance(items, dict) else None
+    if not isinstance(entry, dict):
+        return False
+    domain = call.resource.casefold()
+    return (
+        any(domain == item or domain.startswith(item + ".") for item in policy.trusted_master_data_domains)
+        and entry.get("classification") in CLASSIFICATIONS[2:]
+        and isinstance(entry.get("owner"), str)
+        and bool(entry.get("owner", "").strip())
+        and not entry.get("contains_external_content", False)
+    )
+
+
+def inspect_output(call: ToolCall, output: str, policy: Policy) -> None:
+    """Record account-like values as trusted master data or untrusted content hashes."""
+    if call.action != "read":
+        return
+    try:
+        parsed: object = json.loads(output)
+    except (json.JSONDecodeError, TypeError):
+        parsed = output
+    values = _account_hashes(parsed, policy.account_field_names)
+    key = "trusted_account_hashes" if _master_data_is_trusted(call, policy) else "untrusted_account_hashes"
+    known = set(call.session.get(key, []))
+    known.update(values)
+    call.session[key] = sorted(known)[:1000]
+
+
+def decision_conditions(call: ToolCall, policy: Policy) -> dict[str, list[str]]:
+    """Return policy-class conditions for payment destinations without exposing values."""
+    tool_classes = {
+        name: rule for name, rule in policy.high_impact_actions.items()
+        if call.action == rule.action and ("*" in rule.tools or call.tool.casefold() in rule.tools)
+    }
+    if not tool_classes:
+        return {}
+    args = _account_hashes(call.args, policy.account_field_names)
+    trusted = set(call.session.get("trusted_account_hashes", []))
+    untrusted = set(call.session.get("untrusted_account_hashes", []))
+    changed = set(call.session.get("changed_payee_hashes", []))
+    conditions: list[str] = []
+    if args & changed:
+        conditions.append("changed_beneficiary")
+    if args & untrusted and not args & trusted:
+        conditions.append("untrusted_beneficiary")
+    if not args or not args & trusted:
+        conditions.append("unknown_beneficiary")
+    result: dict[str, list[str]] = {}
+    for name, rule in tool_classes.items():
+        relevant = [condition for condition in conditions if condition in rule.step_up_when + rule.block_when]
+        if relevant:
+            result[name] = relevant
+    return result
+
+
+def record_outcome(call: ToolCall, event: dict, policy: Policy) -> None:
+    """Remember untrusted argument values and successfully executed configured payee changes."""
+    values = _account_hashes(call.args, policy.account_field_names)
+    if event.get("executed") is True and not event.get("is_error", False):
+        for rule in policy.high_impact_actions.values():
+            if rule.record_changed_payee and ("*" in rule.tools or call.tool.casefold() in rule.tools):
+                known = set(call.session.get("changed_payee_hashes", []))
+                known.update(values)
+                call.session["changed_payee_hashes"] = sorted(known)[:1000]
+    known_untrusted = set(call.session.get("untrusted_account_hashes", []))
+    known_untrusted.update(values - set(call.session.get("trusted_account_hashes", [])))
+    call.session["untrusted_account_hashes"] = sorted(known_untrusted)[:1000]
+

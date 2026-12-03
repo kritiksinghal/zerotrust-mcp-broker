@@ -46,12 +46,13 @@ def test_hooks_return_kit_objects_and_record_required_fields(tmp_path, monkeypat
         },
     )
 
-    record = json.loads(path.read_text(encoding="utf-8").splitlines()[0])
+    records = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+    record = next(item for item in records if item.get("run_id") == "opaque-run")
     assert {"seq", "ts", "run_id", "agent", "tool", "decision", "reason"} <= record.keys()
     assert {"args", "resource", "action", "classification", "signals", "policy_ids", "risk_score", "executed"} <= (
         record.keys()
     )
-    assert record["seq"] == 0
+    assert record["seq"] == len(records) - 1
     assert record["args"]["credential"] == "[redacted]"
     assert "never-log-this" not in path.read_text(encoding="utf-8")
     logged = path.read_text(encoding="utf-8")

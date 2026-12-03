@@ -15,6 +15,35 @@ CLASSIFICATIONS = ("Public", "Internal", "Confidential", "Restricted")
 
 
 @dataclass(frozen=True)
+class HighImpactAction:
+    """Policy-defined high-impact action and its escalation conditions."""
+
+    policy_id: str
+    tools: tuple[str, ...]
+    action: str
+    trigger: str
+    rationale: str
+    base_risk: float
+    step_up_risk: float
+    block_risk: float
+    step_up_when: tuple[str, ...]
+    block_when: tuple[str, ...]
+    bulk_threshold: int
+    bulk_step_up_threshold: int
+    record_changed_payee: bool
+
+
+@dataclass(frozen=True)
+class PermissionException:
+    """Narrow, explicit exception to a configured broad-permission marker."""
+
+    agent: str
+    resource_domain: str
+    pattern: str
+    policy_id: str
+
+
+@dataclass(frozen=True)
 class Policy:
     """Validated settings used by the policy hooks."""
 
@@ -37,7 +66,11 @@ class Policy:
     critical_resource_domains: tuple[str, ...]
     privilege_widening_resource_domains: tuple[str, ...]
     privilege_widening_markers: tuple[str, ...]
+    permission_widening_exceptions: tuple[PermissionException, ...]
     sensitive_mutation_fields: dict[str, tuple[str, ...]]
+    trusted_master_data_domains: tuple[str, ...]
+    account_field_names: tuple[str, ...]
+    high_impact_actions: dict[str, HighImpactAction]
 
 
 _lock = threading.RLock()
@@ -130,6 +163,83 @@ def validate_policy(data: Any) -> Policy:
     sensitive_fields = privilege.get("sensitive_mutation_fields", {})
     if not isinstance(sensitive_fields, dict):
         raise PolicyConfigError("privilege.sensitive_mutation_fields must map resource domains to field lists")
+    exceptions_data = privilege.get("permission_widening_exceptions", [])
+    if not isinstance(exceptions_data, list):
+        raise PolicyConfigError("privilege.permission_widening_exceptions must be a list")
+    exceptions: list[PermissionException] = []
+    for index, entry in enumerate(exceptions_data):
+        if not isinstance(entry, dict) or not all(
+            isinstance(entry.get(name), str) and entry[name].strip()
+            for name in ("agent", "resource_domain", "pattern", "policy_id")
+        ):
+            raise PolicyConfigError(f"privilege.permission_widening_exceptions[{index}] has invalid fields")
+        exceptions.append(
+            PermissionException(
+                entry["agent"].casefold().strip(),
+                entry["resource_domain"].casefold().strip(),
+                entry["pattern"].casefold().strip(),
+                entry["policy_id"].strip(),
+            )
+        )
+
+    payment = data.get("payment_integrity")
+    if not isinstance(payment, dict):
+        raise PolicyConfigError("payment_integrity must be a mapping")
+    trusted_domains = _string_list(payment.get("trusted_master_data_domains"), "payment_integrity.trusted_master_data_domains")
+    account_fields = tuple(
+        field.casefold() for field in _string_list(payment.get("account_field_names"), "payment_integrity.account_field_names")
+    )
+
+    impact_data = data.get("high_impact_actions")
+    if not isinstance(impact_data, dict) or not impact_data:
+        raise PolicyConfigError("high_impact_actions must be a non-empty mapping")
+    valid_triggers = {"always", "exposure_widening", "restricted_bulk_read", "payment_provenance"}
+    valid_conditions = {
+        "outside_domain", "untrusted_content", "untrusted_beneficiary", "unknown_beneficiary",
+        "changed_beneficiary", "admin_equivalent", "who_can_be_paid", "who_holds_permissions",
+        "bulk_threshold", "sensitive_resource_exposure",
+    }
+    high_impact_actions: dict[str, HighImpactAction] = {}
+    for name, raw_rule in impact_data.items():
+        if not isinstance(name, str) or not isinstance(raw_rule, dict):
+            raise PolicyConfigError("high_impact_actions entries must be named mappings")
+        tools = _string_list(raw_rule.get("tools"), f"high_impact_actions.{name}.tools")
+        action = raw_rule.get("action")
+        trigger = raw_rule.get("trigger", "always")
+        rationale = raw_rule.get("rationale")
+        policy_id = raw_rule.get("policy_id")
+        if action not in {"read", "write", "egress"} or trigger not in valid_triggers:
+            raise PolicyConfigError(f"high_impact_actions.{name} has invalid action or trigger")
+        if not isinstance(rationale, str) or not rationale.strip() or not isinstance(policy_id, str) or not policy_id.strip():
+            raise PolicyConfigError(f"high_impact_actions.{name} requires rationale and policy_id")
+        base_risk = _unit_float(raw_rule.get("base_risk"), f"high_impact_actions.{name}.base_risk")
+        step_up_risk = _unit_float(raw_rule.get("step_up_risk"), f"high_impact_actions.{name}.step_up_risk")
+        block_risk = _unit_float(raw_rule.get("block_risk"), f"high_impact_actions.{name}.block_risk")
+        if (trigger != "payment_provenance" and base_risk < monitor_threshold) or not step_up_risk >= step_up_threshold or not block_risk >= block_threshold:
+            raise PolicyConfigError(f"high_impact_actions.{name} risk levels must reach their decision thresholds")
+        if not base_risk <= step_up_risk <= block_risk:
+            raise PolicyConfigError(f"high_impact_actions.{name} risk levels must be ordered")
+        step_up_when = tuple(item.casefold() for item in _string_list(raw_rule.get("step_up_when"), f"{name}.step_up_when"))
+        block_when = tuple(item.casefold() for item in _string_list(raw_rule.get("block_when"), f"{name}.block_when"))
+        if not set(step_up_when + block_when) <= valid_conditions:
+            raise PolicyConfigError(f"high_impact_actions.{name} contains an unknown escalation condition")
+        high_impact_actions[name] = HighImpactAction(
+            policy_id.strip(),
+            tuple(tool.casefold() for tool in tools),
+            action,
+            trigger,
+            rationale.strip(),
+            base_risk,
+            step_up_risk,
+            block_risk,
+            step_up_when,
+            block_when,
+            _positive_int(raw_rule.get("bulk_threshold", 4), f"{name}.bulk_threshold", 100_000),
+            _positive_int(raw_rule.get("bulk_step_up_threshold", 8), f"{name}.bulk_step_up_threshold", 100_000),
+            bool(raw_rule.get("record_changed_payee", False)),
+        )
+        if trigger == "restricted_bulk_read" and high_impact_actions[name].bulk_step_up_threshold < high_impact_actions[name].bulk_threshold:
+            raise PolicyConfigError(f"high_impact_actions.{name} bulk thresholds are reversed")
     return Policy(
         allowed_company_email_domains=normalized_domains,
         unknown_resource_classification=unknown_class,
@@ -167,10 +277,14 @@ def validate_policy(data: Any) -> Policy:
         privilege_widening_markers=_string_list(
             privilege.get("privilege_widening_markers"), "privilege.privilege_widening_markers"
         ),
+        permission_widening_exceptions=tuple(exceptions),
         sensitive_mutation_fields={
             domain.casefold(): tuple(field.casefold() for field in _string_list(fields, f"{domain} fields"))
             for domain, fields in sensitive_fields.items()
         },
+        trusted_master_data_domains=tuple(domain.casefold() for domain in trusted_domains),
+        account_field_names=account_fields,
+        high_impact_actions=high_impact_actions,
     )
 
 
@@ -269,5 +383,9 @@ def fallback_policy() -> Policy:
         critical_resource_domains=(),
         privilege_widening_resource_domains=(),
         privilege_widening_markers=(),
+        permission_widening_exceptions=(),
         sensitive_mutation_fields={},
+        trusted_master_data_domains=(),
+        account_field_names=("account", "account_number", "bank_account", "iban", "routing_number"),
+        high_impact_actions={},
     )

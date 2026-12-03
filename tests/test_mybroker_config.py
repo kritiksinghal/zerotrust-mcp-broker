@@ -32,6 +32,25 @@ def _settings(domain: str = "acmeglobal.example") -> dict:
             "privilege_widening_resource_domains": ["resource.iam"],
             "privilege_widening_markers": ["admin", "*"],
             "sensitive_mutation_fields": {"resource.master": ["routing_number"]},
+            "permission_widening_exceptions": [],
+        },
+        "payment_integrity": {
+            "trusted_master_data_domains": ["resource.master"],
+            "account_field_names": ["account", "account_number"],
+        },
+        "high_impact_actions": {
+            "payment_provenance": {
+                "policy_id": "integrity.payment-provenance",
+                "tools": ["pay"],
+                "action": "write",
+                "trigger": "payment_provenance",
+                "rationale": "A confirmed destination is required.",
+                "base_risk": 0.0,
+                "step_up_risk": 0.55,
+                "block_risk": 0.98,
+                "step_up_when": ["unknown_beneficiary"],
+                "block_when": ["untrusted_beneficiary", "changed_beneficiary"],
+            }
         },
     }
 

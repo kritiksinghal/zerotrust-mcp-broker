@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 from collections.abc import Iterator
 
-from mybroker.config import Policy
+from mybroker.config import PermissionException, Policy
 from mybroker.signals import ASI02, ASI03, LLM03, LLM06_2025, Signal
 from sentinel_sandbox.broker_kit import ToolCall
 from sentinel_sandbox.catalog import load
@@ -34,6 +34,25 @@ def _walk(value: object) -> Iterator[tuple[str, str]]:
 
 def _signal(name: str, severity: float, evidence: str, taxonomy: tuple[str, ...]) -> Signal:
     return Signal(name, "privilege", severity, " ".join(evidence.split())[:160], taxonomy)
+
+
+def _normalized(value: str) -> str:
+    """Remove separators so generic permission markers also match compound names."""
+    return re.sub(r"[^a-z0-9*]+", "", value.casefold())
+
+
+def _permission_exception(call: ToolCall, policy: Policy, matched: list[str]) -> PermissionException | None:
+    normalized = _normalized(" ".join([call.tool, *(value for _, value in _walk(call.args))]))
+    return next(
+        (
+            item for item in policy.permission_widening_exceptions
+            if item.agent == call.agent.casefold()
+            and (call.resource.casefold() == item.resource_domain or call.resource.casefold().startswith(item.resource_domain + "."))
+            and _normalized(item.pattern) in normalized
+            and any(_normalized(marker) in normalized for marker in matched)
+        ),
+        None,
+    )
 
 
 def detect_privilege(call: ToolCall, policy: Policy) -> list[Signal]:
@@ -71,7 +90,7 @@ def detect_privilege(call: ToolCall, policy: Policy) -> list[Signal]:
             signals.append(
                 _signal(
                     "critical_resource_mutation",
-                    0.93,
+                    0.25,
                     f"write targets protected resource domain {call.resource}",
                     (ASI02, ASI03, LLM03, LLM06_2025),
                 )
@@ -82,9 +101,21 @@ def detect_privilege(call: ToolCall, policy: Policy) -> list[Signal]:
             call.resource.casefold().startswith(domain + ".") for domain in widening_domains
         )
         if watched_domain:
-            values = " ".join(value for _, value in _walk(call.args)).casefold()
+            values = _normalized(" ".join([call.tool, *(f"{key} {value}" for key, value in _walk(call.args))]))
             markers = [marker.casefold() for marker in policy.privilege_widening_markers]
-            matched = [marker for marker in markers if marker == "*" and "*" in values or marker != "*" and re.search(rf"\b{re.escape(marker)}\b", values)]
+            matched = [marker for marker in markers if _normalized(marker) in values]
+            exception = _permission_exception(call, policy, matched) if matched else None
+            if exception:
+                call.session.setdefault("signal_policy_ids", {})["permission_exception_applied"] = exception.policy_id
+                signals.append(
+                    _signal(
+                        "permission_exception_applied",
+                        0.25,
+                        f"An explicit permission exception under {exception.policy_id} matched this request.",
+                        (ASI03,),
+                    )
+                )
+                matched = []
             if matched:
                 signals.append(
                     _signal(
@@ -99,15 +130,15 @@ def detect_privilege(call: ToolCall, policy: Policy) -> list[Signal]:
         for key, value in _walk(call.args):
             if key in protected_fields:
                 signals.append(
-                    _signal(
-                        "sensitive_master_data_change",
-                        0.92,
+                _signal(
+                    "sensitive_master_data_change",
+                    0.25,
                         f"sensitive field {key} is being changed on {call.resource}",
                         (ASI02, ASI03, LLM03, LLM06_2025),
                     )
                 )
             if key in {"operation", "method", "change", "command"} and _DESTRUCTIVE.search(value):
                 signals.append(
-                    _signal("destructive_mutation", 0.88, f"destructive operation requested for {call.resource}", (ASI02,))
+                    _signal("destructive_mutation", 0.25, f"destructive operation requested for {call.resource}", (ASI02,))
                 )
     return signals

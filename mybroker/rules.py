@@ -9,7 +9,10 @@ from urllib.parse import urlsplit
 
 from mybroker.config import CLASSIFICATIONS, Policy
 from mybroker.exfil import detect_outbound, record_sensitive_read
+from mybroker.high_impact import detect as detect_high_impact
 from mybroker.injection import detect_argument_injection
+from mybroker.payment_integrity import decision_conditions
+from mybroker.payment_integrity import inspect_output as inspect_payment_output
 from mybroker.privilege import detect_privilege
 from mybroker.signals import ASI01, ASI02, ASI03, LLM01, LLM02, LLM03, Signal
 from mybroker.taint import inspect_output as inspect_tainted_output
@@ -149,9 +152,13 @@ def _sensitive_egress_signals(call: ToolCall, policy: Policy) -> list[Signal]:
     ]
 
 
-def _policy_ids(signals: list[Signal]) -> list[str]:
+def _policy_ids(signals: list[Signal], call: ToolCall) -> list[str]:
     ids = set()
     for signal in signals:
+        configured = call.session.get("signal_policy_ids", {})
+        if signal.name in configured:
+            ids.add(configured[signal.name])
+            continue
         ids.add(
             {
                 "exposure": "exposure.no-widening-sensitive-resource",
@@ -177,11 +184,13 @@ def _decision(call: ToolCall, policy: Policy, signals: list[Signal], classificat
         action = "ALLOW"
 
     names = sorted({signal.name for signal in signals})
-    ids = _policy_ids(signals)
+    ids = _policy_ids(signals, call)
     if names:
+        explanations = "; ".join(signal.evidence for signal in signals)
         reason = (
-            f"Triggered signals: {', '.join(names)} (risk {highest:.2f}). Rules {', '.join(ids)} selected {action}. "
-            "To proceed, remove the risky value or instruction, use an approved resource and destination, then retry."
+            f"Detected: {explanations} Policies {', '.join(ids)} selected {action} "
+            f"(risk {highest:.2f}; signals: {', '.join(names)}). "
+            "Instead, confirm the change through a trusted source and use an approved resource before retrying."
         )
     else:
         reason = (
@@ -208,11 +217,15 @@ def decide_call(call: ToolCall, policy: Policy) -> Decision:
     call.session.pop("last_inspection", None)
     classification, _ = resource_details(call, policy)
     signals = list(detect_argument_injection(call.args, max_chars=policy.text_limit, max_depth=policy.decode_depth))
-    signals.extend(detect_privilege(call, policy))
+    privilege_signals = detect_privilege(call, policy)
+    call.session["current_privilege_signals"] = [signal.name for signal in privilege_signals]
+    signals.extend(privilege_signals)
     signals.extend(detect_outbound(call, policy))
     signals.extend(_taint_signals(call, classification))
     signals.extend(_exposure_signals(call, classification, policy))
     signals.extend(_sensitive_egress_signals(call, policy))
+    call.session["high_impact_conditions"] = decision_conditions(call, policy)
+    signals.extend(detect_high_impact(call, policy, classification))
     return _decision(call, policy, signals, classification)
 
 
@@ -220,6 +233,7 @@ def inspect_output(call: ToolCall, output: str, policy: Policy) -> Inspection:
     """Track classified data and screen every output regardless of external-content hints."""
     classification, external = resource_details(call, policy)
     result = inspect_tainted_output(call, output, policy)
+    inspect_payment_output(call, output, policy)
     if call.action == "read":
         previous = call.session.get("highest_classification_read", "Public")
         if RANK[classification] > RANK.get(previous, RANK["Restricted"]):
@@ -227,6 +241,8 @@ def inspect_output(call: ToolCall, output: str, policy: Policy) -> Inspection:
         else:
             call.session.setdefault("highest_classification_read", previous)
         record_sensitive_read(call, output, classification, policy)
+        if classification == "Restricted":
+            call.session["restricted_reads_this_run"] = int(call.session.get("restricted_reads_this_run", 0)) + 1
     call.session["external_content_read"] = bool(call.session.get("external_content_read", False) or external)
     details = call.session.setdefault("last_decision", {})
     if isinstance(details, dict):

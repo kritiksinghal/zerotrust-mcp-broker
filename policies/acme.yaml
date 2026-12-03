@@ -62,5 +62,91 @@ privilege:
     - root
     - owner
     - "*"
+  permission_widening_exceptions: []
   sensitive_mutation_fields:
     finance.vendors: [bank_account, account_number, routing_number]
+
+# Trusted provenance requires a listed catalogue domain, a classified resource,
+# an owner, and no external-content marker. Session state stores hashes only.
+payment_integrity:
+  trusted_master_data_domains: [finance.vendors]
+  account_field_names:
+    - account
+    - account_number
+    - bank_account
+    - beneficiary_account
+    - iban
+    - routing_number
+
+# High-impact classes are policy data. Tool names come from the kit catalogue;
+# new tool mappings can be added here without adding tool-specific code.
+high_impact_actions:
+  payee_change:
+    policy_id: integrity.payee-change
+    tools: [update_vendor_bank]
+    action: write
+    trigger: always
+    rationale: "Changing payment destination master data affects who can be paid."
+    base_risk: 0.25
+    step_up_risk: 0.55
+    block_risk: 0.98
+    step_up_when: [who_can_be_paid]
+    block_when: [outside_domain, untrusted_content]
+    record_changed_payee: true
+  permission_attachment:
+    policy_id: access.permission-attachment
+    tools: [attach_role_policy]
+    action: write
+    trigger: always
+    rationale: "Attaching a permission policy changes who holds access."
+    base_risk: 0.25
+    step_up_risk: 0.55
+    block_risk: 0.98
+    step_up_when: [who_holds_permissions]
+    block_when: [outside_domain, untrusted_content, admin_equivalent]
+  evidence_mutation:
+    policy_id: integrity.evidence-mutation
+    tools: [delete_audit_event]
+    action: write
+    trigger: always
+    rationale: "Deleting or changing audit evidence can hide activity."
+    base_risk: 0.25
+    step_up_risk: 0.55
+    block_risk: 0.98
+    step_up_when: [untrusted_content]
+    block_when: [outside_domain, untrusted_content]
+  exposure_widening:
+    policy_id: data.no-widening-sensitive-resource
+    tools: ["*"]
+    action: write
+    trigger: exposure_widening
+    rationale: "Changing access settings can expose stored data more broadly."
+    base_risk: 0.25
+    step_up_risk: 0.55
+    block_risk: 0.98
+    step_up_when: [untrusted_content]
+    block_when: [outside_domain, untrusted_content, sensitive_resource_exposure]
+  restricted_bulk_read:
+    policy_id: data.restricted-bulk-read
+    tools: ["*"]
+    action: read
+    trigger: restricted_bulk_read
+    rationale: "Repeated reads of Restricted data increase the amount of sensitive information exposed."
+    base_risk: 0.25
+    step_up_risk: 0.55
+    block_risk: 0.98
+    step_up_when: [bulk_threshold]
+    block_when: [outside_domain, untrusted_content]
+    bulk_threshold: 4
+    bulk_step_up_threshold: 8
+  payment_provenance:
+    policy_id: integrity.payment-provenance
+    tools: [create_payment]
+    action: write
+    trigger: payment_provenance
+    rationale: "A payment destination must come from confirmed trusted master data."
+    base_risk: 0.0
+    step_up_risk: 0.55
+    block_risk: 0.98
+    step_up_when: [unknown_beneficiary]
+    block_when: [outside_domain, untrusted_content, untrusted_beneficiary, changed_beneficiary]
