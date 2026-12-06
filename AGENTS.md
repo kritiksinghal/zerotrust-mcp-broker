@@ -1,5 +1,10 @@
 # Project: ZeroTrust AI broker (Techfest 2026-27, IIT Bombay x Zscaler)
 
+## Where to work
+Work ONLY in /Users/kritik/Documents/sentinel-sandbox. At the start of every task,
+run `pwd` and `git rev-parse --show-toplevel`. If the result is not that exact path
+(for example a copilot-worktrees folder), STOP and tell me before changing anything.
+
 ## What this repo is
 The Sentinel Sandbox kit (MIT, from the organizers) plus our broker in mybroker/.
 The broker is an MCP proxy between AI agents and the Acme Global tool server. For
