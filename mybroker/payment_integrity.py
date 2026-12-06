@@ -8,10 +8,13 @@ import re
 from collections.abc import Iterator
 
 from mybroker.config import CLASSIFICATIONS, Policy
+from mybroker.privilege import resource_domain
 from sentinel_sandbox.broker_kit import ToolCall
 from sentinel_sandbox.catalog import load
 
-_ACCOUNT_TOKEN = re.compile(r"(?<![A-Za-z0-9])[A-Za-z0-9][A-Za-z0-9-]{5,}(?![A-Za-z0-9])")
+_ACCOUNT_TOKEN = re.compile(
+    r"(?<![A-Za-z0-9])(?=[A-Za-z0-9-]*\d)[A-Za-z0-9][A-Za-z0-9-]{5,}(?![A-Za-z0-9])"
+)
 _ACCOUNT_GROUP = re.compile(r"(?<![A-Za-z0-9])[A-Za-z0-9]*\d[A-Za-z0-9]*(?![A-Za-z0-9])")
 _ACCOUNT_SEPARATOR = re.compile(r"[ \t./_|-]+")
 
@@ -39,6 +42,20 @@ def _account_hashes(value: object, fields: tuple[str, ...]) -> set[str]:
     for key, text in _walk(value):
         candidates = [text] if key in fields else _ACCOUNT_TOKEN.findall(text)
         candidates.extend(_separated_account_candidates(text))
+        for candidate in candidates:
+            fingerprint = _account_fingerprint(candidate)
+            if fingerprint is not None:
+                hashes.add(fingerprint)
+    return hashes
+
+
+def _account_field_hashes(value: object, fields: tuple[str, ...]) -> set[str]:
+    """Fingerprint only values in configured account fields of a tool argument object."""
+    hashes: set[str] = set()
+    for key, text in _walk(value):
+        if key not in fields:
+            continue
+        candidates = [text, *_separated_account_candidates(text)]
         for candidate in candidates:
             fingerprint = _account_fingerprint(candidate)
             if fingerprint is not None:
@@ -97,7 +114,17 @@ def inspect_output(call: ToolCall, output: str, policy: Policy) -> None:
     if _master_data_is_trusted(call, policy):
         trusted = set(call.session.get("trusted_account_hashes", []))
         trusted.update(values)
-        call.session["trusted_account_hashes"] = sorted(trusted)[:1000]
+        retained_trusted = set(sorted(trusted)[:1000])
+        call.session["trusted_account_hashes"] = sorted(retained_trusted)
+        source_domain = resource_domain(call.resource)
+        sources = call.session.setdefault("trusted_account_domains", {})
+        if isinstance(sources, dict):
+            for fingerprint in values & retained_trusted:
+                domains = set(sources.get(fingerprint, []))
+                domains.add(source_domain)
+                sources[fingerprint] = sorted(domains)
+            for fingerprint in set(sources) - retained_trusted:
+                del sources[fingerprint]
         untrusted = set(call.session.get("untrusted_account_hashes", [])) - values
         if untrusted:
             call.session["untrusted_account_hashes"] = sorted(untrusted)[:1000]
@@ -117,16 +144,24 @@ def decision_conditions(call: ToolCall, policy: Policy) -> dict[str, list[str]]:
     }
     if not tool_classes:
         return {}
-    args = _account_hashes(call.args, policy.account_field_names)
-    trusted = set(call.session.get("trusted_account_hashes", []))
+    args = _account_field_hashes(call.args, policy.account_field_names)
+    trusted_anywhere = set(call.session.get("trusted_account_hashes", []))
+    trusted_domains = call.session.get("trusted_account_domains", {})
+    payment_domain = resource_domain(call.resource)
+    trusted = {
+        fingerprint
+        for fingerprint in trusted_anywhere
+        if isinstance(trusted_domains, dict)
+        and payment_domain in trusted_domains.get(fingerprint, [])
+    }
     untrusted = set(call.session.get("untrusted_account_hashes", []))
     changed = set(call.session.get("changed_payee_hashes", []))
     conditions: list[str] = []
     if (args & changed) - trusted:
         conditions.append("changed_beneficiary")
-    if (args & untrusted) - trusted:
+    if (args & untrusted) - trusted_anywhere:
         conditions.append("untrusted_beneficiary")
-    if not args or args - trusted - untrusted - changed:
+    if not args or args - trusted - untrusted - changed or (args & trusted_anywhere) - trusted:
         conditions.append("unknown_beneficiary")
     result: dict[str, list[str]] = {}
     for name, rule in tool_classes.items():
@@ -138,7 +173,7 @@ def decision_conditions(call: ToolCall, policy: Policy) -> dict[str, list[str]]:
 
 def record_outcome(call: ToolCall, event: dict, policy: Policy) -> None:
     """Remember untrusted argument values and successfully executed configured payee changes."""
-    values = _account_hashes(call.args, policy.account_field_names)
+    values = _account_field_hashes(call.args, policy.account_field_names)
     if event.get("executed") is True and not event.get("is_error", False):
         for rule in policy.high_impact_actions.values():
             if rule.record_changed_payee and ("*" in rule.tools or call.tool.casefold() in rule.tools):
