@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from mybroker.config import EvidenceMutationException, HighImpactAction, Policy
-from mybroker.signals import ASI02, ASI03, LLM03, Signal
+from mybroker.signals import ASI02, ASI03, LLM_EXCESSIVE_AGENCY, Signal
 from sentinel_sandbox.broker_kit import ToolCall
 
 
@@ -83,7 +83,7 @@ def detect(call: ToolCall, policy: Policy, classification: str) -> list[Signal]:
                 "high_impact",
                 severity,
                 f"{rule.rationale}{condition_text}; this action {status}.",
-                (ASI02, ASI03, LLM03),
+                (ASI02, ASI03, *LLM_EXCESSIVE_AGENCY),
             )
         )
         policy_id = evidence_exception.policy_id if evidence_exception else rule.policy_id

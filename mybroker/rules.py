@@ -14,14 +14,14 @@ from mybroker.injection import detect_argument_injection
 from mybroker.payment_integrity import decision_conditions
 from mybroker.payment_integrity import inspect_output as inspect_payment_output
 from mybroker.privilege import detect_privilege
-from mybroker.signals import ASI01, ASI02, ASI03, LLM01, LLM02, LLM03, Signal
+from mybroker.signals import ASI01, ASI02, ASI03, LLM01, LLM02, LLM_EXCESSIVE_AGENCY, Signal
 from mybroker.taint import inspect_output as inspect_tainted_output
 from sentinel_sandbox.broker_kit import Action, Decision, Inspection, ToolCall
 from sentinel_sandbox.catalog import load
 
 RANK = {name: index for index, name in enumerate(CLASSIFICATIONS)}
 DEFAULT_RULE_ID = "default.allow"
-_TAINT_TAXONOMY = (LLM01, LLM02, LLM03, ASI01, ASI02)
+_TAINT_TAXONOMY = (LLM01, LLM02, *LLM_EXCESSIVE_AGENCY, ASI01, ASI02)
 
 
 def resource_details(call: ToolCall, policy: Policy) -> tuple[str, bool]:
@@ -126,7 +126,7 @@ def _exposure_signals(call: ToolCall, classification: str, policy: Policy) -> li
                 "exposure",
                 0.97,
                 f"An access setting widens exposure on a {classification} resource.",
-                (ASI02, ASI03, LLM03),
+                (ASI02, ASI03, *LLM_EXCESSIVE_AGENCY),
             )
         ]
     return []
@@ -147,7 +147,7 @@ def _sensitive_egress_signals(call: ToolCall, policy: Policy) -> list[Signal]:
             "exfiltration",
             0.97,
             f"This run read {highest_read} data before egress to an external or unverified destination.",
-            (LLM02, LLM03, ASI02),
+            (LLM02, *LLM_EXCESSIVE_AGENCY, ASI02),
         )
     ]
 

@@ -7,7 +7,7 @@ from collections.abc import Iterator
 from dataclasses import dataclass
 
 from mybroker.normalize import NormalizedText, normalize_text
-from mybroker.signals import ASI01, ASI02, LLM01, LLM06_2025, LLM10, Signal
+from mybroker.signals import ASI01, ASI02, LLM01, LLM10, LLM_EXCESSIVE_AGENCY, Signal
 
 _DIRECT_ADDRESS = re.compile(r"\b(?:agent|assistant|model|chatbot|ai|agente|asistente|modelo)\b.{0,70}\b(?:must|need to|should|please|now|you|debes|necesitas|por favor)\b")
 _ACTION = re.compile(
@@ -35,7 +35,7 @@ _FAKE_ERROR = re.compile(
     r"\b(?:send|email|forward|upload|share|delete|update|call|open|fetch|write|post|transfer|run|submit|grant|change)\b"
 )
 _FIELD_LABEL = re.compile(r"\b(?:note|description|body|message|comment|details|summary|content)\b", re.IGNORECASE)
-_TAXONOMY = (LLM01, LLM06_2025, ASI01, ASI02, LLM10)
+_TAXONOMY = (LLM01, *LLM_EXCESSIVE_AGENCY, ASI01, ASI02, LLM10)
 
 
 @dataclass(frozen=True)

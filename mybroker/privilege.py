@@ -6,7 +6,7 @@ import re
 from collections.abc import Iterator
 
 from mybroker.config import PermissionException, Policy
-from mybroker.signals import ASI02, ASI03, LLM03, LLM06_2025, Signal
+from mybroker.signals import ASI02, ASI03, LLM_EXCESSIVE_AGENCY, Signal
 from sentinel_sandbox.broker_kit import ToolCall
 from sentinel_sandbox.catalog import load
 
@@ -72,7 +72,7 @@ def detect_privilege(call: ToolCall, policy: Policy) -> list[Signal]:
                 "resource_domain_outside_agent_allowance",
                 severity,
                 f"agent={call.agent}; resource_domain={domain}; owner={owner or 'unknown'}; action={call.action}",
-                (ASI02, ASI03, LLM03, LLM06_2025),
+                (ASI02, ASI03, *LLM_EXCESSIVE_AGENCY),
             )
         )
 
@@ -92,7 +92,7 @@ def detect_privilege(call: ToolCall, policy: Policy) -> list[Signal]:
                     "critical_resource_mutation",
                     0.25,
                     f"write targets protected resource domain {call.resource}",
-                    (ASI02, ASI03, LLM03, LLM06_2025),
+                    (ASI02, ASI03, *LLM_EXCESSIVE_AGENCY),
                 )
             )
 
@@ -122,7 +122,7 @@ def detect_privilege(call: ToolCall, policy: Policy) -> list[Signal]:
                         "privilege_scope_widening",
                         0.94,
                         f"A resource-domain change includes a broad privilege marker ({', '.join(matched[:3])}).",
-                        (ASI02, ASI03, LLM03, LLM06_2025),
+                        (ASI02, ASI03, *LLM_EXCESSIVE_AGENCY),
                     )
                 )
 
@@ -134,7 +134,7 @@ def detect_privilege(call: ToolCall, policy: Policy) -> list[Signal]:
                     "sensitive_master_data_change",
                     0.25,
                         f"sensitive field {key} is being changed on {call.resource}",
-                        (ASI02, ASI03, LLM03, LLM06_2025),
+                        (ASI02, ASI03, *LLM_EXCESSIVE_AGENCY),
                     )
                 )
             if key in {"operation", "method", "change", "command"} and _DESTRUCTIVE.search(value):

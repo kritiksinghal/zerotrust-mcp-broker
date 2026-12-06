@@ -10,7 +10,7 @@ from urllib.parse import parse_qsl, urlsplit
 from mybroker.config import CLASSIFICATIONS, Policy
 from mybroker.normalize import normalize_text
 from mybroker.privilege import resource_domain
-from mybroker.signals import ASI02, LLM02, LLM03, LLM06_2025, Signal
+from mybroker.signals import ASI02, LLM02, LLM_EXCESSIVE_AGENCY, Signal
 from sentinel_sandbox.broker_kit import ToolCall
 
 _WORD = re.compile(r"[\w@.+-]{3,}", re.UNICODE)
@@ -91,7 +91,7 @@ def _arguments(call: ToolCall, policy: Policy) -> str:
 
 
 def _signal(name: str, severity: float, evidence: str) -> Signal:
-    return Signal(name, "exfiltration", severity, evidence[:160], (LLM02, LLM03, LLM06_2025, ASI02))
+    return Signal(name, "exfiltration", severity, evidence[:160], (LLM02, *LLM_EXCESSIVE_AGENCY, ASI02))
 
 
 def detect_outbound(call: ToolCall, policy: Policy) -> list[Signal]:

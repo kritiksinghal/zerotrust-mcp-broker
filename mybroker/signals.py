@@ -4,14 +4,13 @@ from __future__ import annotations
 
 from dataclasses import asdict, dataclass
 
-# OWASP GenAI 2026 uses LLM01 prompt injection, LLM02 sensitive information
-# disclosure, LLM03 excessive agency, LLM10 improper output handling. LLM06 is
-# retained as the 2025 excessive-agency identifier because that edition is still
-# referenced in the Agentic Applications material.
+# OWASP assigns Excessive Agency LLM03 in its 2026 LLM Top 10 and LLM06 in its
+# 2025 list. Keep both edition-specific tags together for consistent signals.
 LLM01 = "OWASP LLM01:2026 Prompt Injection"
 LLM02 = "OWASP LLM02:2026 Sensitive Information Disclosure"
 LLM03 = "OWASP LLM03:2026 Excessive Agency"
 LLM06_2025 = "OWASP LLM06:2025 Excessive Agency"
+LLM_EXCESSIVE_AGENCY = (LLM03, LLM06_2025)
 LLM10 = "OWASP LLM10:2026 Improper Output Handling"
 ASI01 = "OWASP ASI01 Agent Goal Hijack"
 ASI02 = "OWASP ASI02 Tool Misuse and Exploitation"

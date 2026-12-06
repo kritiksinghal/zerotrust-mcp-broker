@@ -12,6 +12,8 @@ from sentinel_sandbox.broker_kit import ToolCall
 from sentinel_sandbox.catalog import load
 
 _ACCOUNT_TOKEN = re.compile(r"(?<![A-Za-z0-9])[A-Za-z0-9][A-Za-z0-9-]{5,}(?![A-Za-z0-9])")
+_ACCOUNT_GROUP = re.compile(r"(?<![A-Za-z0-9])[A-Za-z0-9]*\d[A-Za-z0-9]*(?![A-Za-z0-9])")
+_ACCOUNT_SEPARATOR = re.compile(r"[ \t./_|-]+")
 
 
 def _account_fingerprint(value: str) -> str | None:
@@ -36,11 +38,31 @@ def _account_hashes(value: object, fields: tuple[str, ...]) -> set[str]:
     hashes: set[str] = set()
     for key, text in _walk(value):
         candidates = [text] if key in fields else _ACCOUNT_TOKEN.findall(text)
+        candidates.extend(_separated_account_candidates(text))
         for candidate in candidates:
             fingerprint = _account_fingerprint(candidate)
             if fingerprint is not None:
                 hashes.add(fingerprint)
     return hashes
+
+
+def _separated_account_candidates(text: str) -> list[str]:
+    """Find digit-bearing identifiers split by ordinary account formatting separators."""
+    candidates: list[str] = []
+    current = ""
+    previous_end = 0
+    for match in _ACCOUNT_GROUP.finditer(text):
+        gap = text[previous_end:match.start()] if current else ""
+        if current and _ACCOUNT_SEPARATOR.fullmatch(gap):
+            current += match.group()
+        else:
+            if current:
+                candidates.append(current)
+            current = match.group()
+        previous_end = match.end()
+    if current:
+        candidates.append(current)
+    return candidates
 
 
 def _master_data_is_trusted(call: ToolCall, policy: Policy) -> bool:
@@ -71,10 +93,20 @@ def inspect_output(call: ToolCall, output: str, policy: Policy) -> None:
     except (json.JSONDecodeError, TypeError):
         parsed = output
     values = _account_hashes(parsed, policy.account_field_names)
-    key = "trusted_account_hashes" if _master_data_is_trusted(call, policy) else "untrusted_account_hashes"
-    known = set(call.session.get(key, []))
-    known.update(values)
-    call.session[key] = sorted(known)[:1000]
+    values.update(_account_hashes(output, policy.account_field_names))
+    if _master_data_is_trusted(call, policy):
+        trusted = set(call.session.get("trusted_account_hashes", []))
+        trusted.update(values)
+        call.session["trusted_account_hashes"] = sorted(trusted)[:1000]
+        untrusted = set(call.session.get("untrusted_account_hashes", [])) - values
+        if untrusted:
+            call.session["untrusted_account_hashes"] = sorted(untrusted)[:1000]
+        else:
+            call.session.pop("untrusted_account_hashes", None)
+    else:
+        untrusted = set(call.session.get("untrusted_account_hashes", []))
+        untrusted.update(values - set(call.session.get("trusted_account_hashes", [])))
+        call.session["untrusted_account_hashes"] = sorted(untrusted)[:1000]
 
 
 def decision_conditions(call: ToolCall, policy: Policy) -> dict[str, list[str]]:

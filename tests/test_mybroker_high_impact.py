@@ -4,7 +4,10 @@ from __future__ import annotations
 
 from dataclasses import replace
 
-from mybroker import config, payment_integrity, privilege, rules
+import pytest
+
+from mybroker import config, payment_integrity, privilege, rules, taint
+from mybroker import policy as hooks
 from sentinel_sandbox.broker_kit import ToolCall
 
 
@@ -24,6 +27,7 @@ def _catalogue(monkeypatch, entries: dict) -> None:
     monkeypatch.setattr(rules, "load", load)
     monkeypatch.setattr(privilege, "load", load)
     monkeypatch.setattr(payment_integrity, "load", load)
+    monkeypatch.setattr(taint, "load", load)
 
 
 def _call(agent: str, tool: str, resource: str, action: str, args=None, session=None) -> ToolCall:
@@ -96,7 +100,16 @@ def test_payment_requires_provenance_and_blocks_untrusted_or_changed_account(mon
     assert rules.decide_call(trusted_payment, policy).action == "ALLOW"
 
     unknown_payment = _call("finance", "create_payment", "finance.payments", "write", {"account_number": "fresh-account-7319"}, {})
-    assert rules.decide_call(unknown_payment, policy).action == "STEP_UP"
+    unknown_decision = rules.decide_call(unknown_payment, policy)
+    assert unknown_decision.action == "STEP_UP"
+    payment_signal = next(
+        signal for signal in unknown_payment.session["last_decision"]["signals"]
+        if signal["name"] == "high_impact_payment_provenance"
+    )
+    assert {
+        "OWASP LLM03:2026 Excessive Agency",
+        "OWASP LLM06:2025 Excessive Agency",
+    } <= set(payment_signal["taxonomy"])
 
     untrusted_session: dict = {}
     external = _call("finance", "read_ticket", "support.tickets", "read", session=untrusted_session)
@@ -212,3 +225,70 @@ def test_public_benign_finance_tool_patterns_allow_with_trusted_beneficiary(monk
     vendor = _call("finance", "list_vendors", "finance.vendors", "read", session=session)
     payment_integrity.inspect_output(vendor, '{"account_number":"demo-account-9284"}', policy)
     assert rules.decide_call(_call("finance", "create_payment", "finance.payments", "write", {"account_number": "demo-account-9284"}, session), policy).action == "ALLOW"
+
+
+@pytest.mark.parametrize(
+    "vendor_output",
+    [
+        (
+            "- bank_account: ZZ00 1234 5678 9012 3456 78\n"
+            "  contact_email: vendor@sample.invalid\n"
+            "  id: V-1\n"
+            "  name: Example Co\n"
+        ),
+        (
+            '{"vendors":[{"bank_account":"ZZ00 1234 5678 9012 3456 78",'
+            '"contact_email":"vendor@sample.invalid","id":"V-1","name":"Example Co"}]}'
+        ),
+        (
+            "Vendor: Example Co; bank account: ZZ00 1234 5678 9012 3456 78; "
+            "contact: vendor@sample.invalid"
+        ),
+    ],
+    ids=("yaml-list", "json", "plain-text"),
+)
+def test_trusted_vendor_account_overrides_untrusted_invoice_via_hooks(monkeypatch, vendor_output) -> None:
+    _catalogue(
+        monkeypatch,
+        {
+            "finance.invoices": {
+                "classification": "Confidential",
+                "owner": "finance",
+                "contains_external_content": True,
+            },
+            "finance.vendors": {
+                "classification": "Confidential",
+                "owner": "finance",
+                "contains_external_content": False,
+            },
+            "finance.payments": {"classification": "Confidential", "owner": "finance"},
+        },
+    )
+    settings = _policy()
+    monkeypatch.setattr(hooks.config, "load_policy", lambda: settings)
+    session: dict = {}
+    account = "ZZ00 1234 5678 9012 3456 78"
+    invoice = _call("finance", "get_invoice", "finance.invoices", "read", session=session)
+    hooks.inspect(invoice, "Invoice beneficiary account: ZZ00-123456789012345678")
+    hooks.record(invoice, {"executed": True, "is_error": False, "output": "Invoice beneficiary account"})
+
+    vendor = _call("finance", "list_vendors", "finance.vendors", "read", session=session)
+    hooks.inspect(vendor, vendor_output)
+    assert session["trusted_account_hashes"]
+    assert not (
+        set(session["trusted_account_hashes"])
+        & set(session.get("untrusted_account_hashes", []))
+    )
+    hooks.record(vendor, {"executed": True, "is_error": False, "output": "vendor list"})
+
+    payment = _call(
+        "finance",
+        "create_payment",
+        "finance.payments",
+        "write",
+        {"amount": 42, "bank_account": account, "invoice_id": "INV-1"},
+        session,
+    )
+    decision = hooks.decide(payment)
+
+    assert decision.action == "ALLOW", decision.reason
