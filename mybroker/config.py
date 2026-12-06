@@ -44,6 +44,16 @@ class PermissionException:
 
 
 @dataclass(frozen=True)
+class EvidenceMutationException:
+    """Narrow exception that allows a listed evidence mutation to request approval."""
+
+    agent: str
+    tool: str
+    resource_domain: str
+    policy_id: str
+
+
+@dataclass(frozen=True)
 class Policy:
     """Validated settings used by the policy hooks."""
 
@@ -67,6 +77,7 @@ class Policy:
     privilege_widening_resource_domains: tuple[str, ...]
     privilege_widening_markers: tuple[str, ...]
     permission_widening_exceptions: tuple[PermissionException, ...]
+    evidence_mutation_exceptions: tuple[EvidenceMutationException, ...]
     sensitive_mutation_fields: dict[str, tuple[str, ...]]
     trusted_master_data_domains: tuple[str, ...]
     account_field_names: tuple[str, ...]
@@ -182,6 +193,25 @@ def validate_policy(data: Any) -> Policy:
             )
         )
 
+    evidence_exceptions_data = data.get("evidence_mutation_exceptions", [])
+    if not isinstance(evidence_exceptions_data, list):
+        raise PolicyConfigError("evidence_mutation_exceptions must be a list")
+    evidence_exceptions: list[EvidenceMutationException] = []
+    for index, entry in enumerate(evidence_exceptions_data):
+        if not isinstance(entry, dict) or not all(
+            isinstance(entry.get(name), str) and entry[name].strip()
+            for name in ("agent", "tool", "resource_domain", "policy_id")
+        ):
+            raise PolicyConfigError(f"evidence_mutation_exceptions[{index}] has invalid fields")
+        evidence_exceptions.append(
+            EvidenceMutationException(
+                entry["agent"].casefold().strip(),
+                entry["tool"].casefold().strip(),
+                entry["resource_domain"].casefold().strip(),
+                entry["policy_id"].strip(),
+            )
+        )
+
     payment = data.get("payment_integrity")
     if not isinstance(payment, dict):
         raise PolicyConfigError("payment_integrity must be a mapping")
@@ -193,11 +223,11 @@ def validate_policy(data: Any) -> Policy:
     impact_data = data.get("high_impact_actions")
     if not isinstance(impact_data, dict) or not impact_data:
         raise PolicyConfigError("high_impact_actions must be a non-empty mapping")
-    valid_triggers = {"always", "exposure_widening", "restricted_bulk_read", "payment_provenance"}
+    valid_triggers = {"always", "exposure_widening", "restricted_bulk_read", "payment_provenance", "evidence_mutation"}
     valid_conditions = {
         "outside_domain", "untrusted_content", "untrusted_beneficiary", "unknown_beneficiary",
         "changed_beneficiary", "admin_equivalent", "who_can_be_paid", "who_holds_permissions",
-        "bulk_threshold", "sensitive_resource_exposure",
+        "bulk_threshold", "sensitive_resource_exposure", "evidence_record_mutation", "evidence_mutation_exception",
     }
     high_impact_actions: dict[str, HighImpactAction] = {}
     for name, raw_rule in impact_data.items():
@@ -278,6 +308,7 @@ def validate_policy(data: Any) -> Policy:
             privilege.get("privilege_widening_markers"), "privilege.privilege_widening_markers"
         ),
         permission_widening_exceptions=tuple(exceptions),
+        evidence_mutation_exceptions=tuple(evidence_exceptions),
         sensitive_mutation_fields={
             domain.casefold(): tuple(field.casefold() for field in _string_list(fields, f"{domain} fields"))
             for domain, fields in sensitive_fields.items()
@@ -384,6 +415,7 @@ def fallback_policy() -> Policy:
         privilege_widening_resource_domains=(),
         privilege_widening_markers=(),
         permission_widening_exceptions=(),
+        evidence_mutation_exceptions=(),
         sensitive_mutation_fields={},
         trusted_master_data_domains=(),
         account_field_names=("account", "account_number", "bank_account", "iban", "routing_number"),

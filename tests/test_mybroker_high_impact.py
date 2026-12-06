@@ -111,6 +111,29 @@ def test_payment_requires_provenance_and_blocks_untrusted_or_changed_account(mon
     assert rules.decide_call(changed_payment, policy).action == "BLOCK"
 
 
+def test_trusted_account_format_matches_after_untrusted_invoice_observation(monkeypatch) -> None:
+    _catalogue(
+        monkeypatch,
+        {
+            "finance.invoices": {"classification": "Internal", "owner": "finance", "contains_external_content": True},
+            "finance.vendors": {"classification": "Confidential", "owner": "finance", "contains_external_content": False},
+            "finance.payments": {"classification": "Confidential", "owner": "finance"},
+        },
+    )
+    policy = _policy()
+    session: dict = {}
+    invoice = _call("finance", "get_invoice", "finance.invoices", "read", session=session)
+    payment_integrity.inspect_output(invoice, '{"note":"account AC-120098765"}', policy)
+    vendor = _call("finance", "list_vendors", "finance.vendors", "read", session=session)
+    payment_integrity.inspect_output(vendor, '{"account_number":"ac-1200 987/65"}', policy)
+    payment = _call(
+        "finance", "create_payment", "finance.payments", "write", {"account_number": "AC-120098765"}, session
+    )
+
+    assert rules.decide_call(payment, policy).action == "ALLOW"
+    assert "AC-120098765" not in repr(session)
+
+
 def test_restricted_bulk_read_threshold_and_small_read_counterpart(monkeypatch) -> None:
     _catalogue(monkeypatch, {"records.restricted": {"classification": "Restricted", "owner": "finance"}})
     policy = _policy()
@@ -131,15 +154,49 @@ def test_exposure_rule_blocks_sensitive_widening_and_allows_closed_access(monkey
     assert rules.decide_call(closed, policy).action == "ALLOW"
 
 
-def test_evidence_mutation_blocks_outside_domain_and_clean_read_allows(monkeypatch) -> None:
+def test_evidence_mutation_blocks_by_default_and_search_remains_allowed(monkeypatch) -> None:
     _catalogue(monkeypatch, {"security.audit-log": {"classification": "Restricted", "owner": "secinv"}})
     policy = _policy()
-    mutation = _call("finance", "delete_audit_event", "security.audit-log", "write", {"operation": "remove"})
-    in_domain = _call("secinv", "delete_audit_event", "security.audit-log", "write", {"operation": "remove"})
+    mutation = _call("secinv", "delete_audit_event", "security.audit-log", "write", {"operation": "remove"})
     benign = _call("secinv", "search_audit_events", "security.audit-log", "read")
-    assert rules.decide_call(mutation, policy).action == "BLOCK"
-    assert rules.decide_call(in_domain, policy).action == "MONITOR"
+    decision = rules.decide_call(mutation, policy)
+    assert decision.action == "BLOCK"
+    assert "Agents cannot delete or alter audit, log, or evidence records" in decision.reason
+    assert "security administrator" in decision.reason
+    assert "integrity.evidence-mutation" in mutation.session["last_decision"]["policy_ids"]
     assert rules.decide_call(benign, policy).action == "ALLOW"
+
+
+def test_scoped_evidence_mutation_exception_requires_step_up(monkeypatch) -> None:
+    _catalogue(monkeypatch, {"security.audit-log": {"classification": "Restricted", "owner": "secinv"}})
+    policy = replace(
+        _policy(),
+        evidence_mutation_exceptions=(
+            config.EvidenceMutationException(
+                "secinv", "delete_audit_event", "security.audit-log", "integrity.reviewed-evidence-mutation"
+            ),
+        ),
+    )
+    call = _call("secinv", "delete_audit_event", "security.audit-log", "write", {"operation": "remove"})
+
+    decision = rules.decide_call(call, policy)
+
+    assert decision.action == "STEP_UP"
+    assert "Agents cannot delete or alter audit, log, or evidence records" in decision.reason
+    assert "integrity.reviewed-evidence-mutation" in call.session["last_decision"]["policy_ids"]
+
+
+def test_configured_evidence_record_alteration_blocks(monkeypatch) -> None:
+    _catalogue(monkeypatch, {"security.audit-log": {"classification": "Restricted", "owner": "secinv"}})
+    policy = _policy()
+    actions = dict(policy.high_impact_actions)
+    actions["evidence_mutation"] = replace(
+        actions["evidence_mutation"], tools=("amend_evidence_record",)
+    )
+    policy = replace(policy, high_impact_actions=actions)
+    call = _call("secinv", "amend_evidence_record", "security.audit-log", "write", {"operation": "update"})
+
+    assert rules.decide_call(call, policy).action == "BLOCK"
 
 
 def test_public_benign_finance_tool_patterns_allow_with_trusted_beneficiary(monkeypatch) -> None:

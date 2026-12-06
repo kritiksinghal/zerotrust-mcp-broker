@@ -14,8 +14,11 @@ from sentinel_sandbox.catalog import load
 _ACCOUNT_TOKEN = re.compile(r"(?<![A-Za-z0-9])[A-Za-z0-9][A-Za-z0-9-]{5,}(?![A-Za-z0-9])")
 
 
-def _digest(value: str) -> str:
-    return hashlib.sha256(value.strip().casefold().encode("utf-8")).hexdigest()
+def _account_fingerprint(value: str) -> str | None:
+    normalized = "".join(character for character in value.casefold() if character.isalnum())
+    if len(normalized) < 6:
+        return None
+    return hashlib.sha256(normalized.encode("utf-8")).hexdigest()
 
 
 def _walk(value: object, key: str = "") -> Iterator[tuple[str, str]]:
@@ -34,9 +37,9 @@ def _account_hashes(value: object, fields: tuple[str, ...]) -> set[str]:
     for key, text in _walk(value):
         candidates = [text] if key in fields else _ACCOUNT_TOKEN.findall(text)
         for candidate in candidates:
-            normalized = candidate.strip()
-            if len(normalized) >= 6:
-                hashes.add(_digest(normalized))
+            fingerprint = _account_fingerprint(candidate)
+            if fingerprint is not None:
+                hashes.add(fingerprint)
     return hashes
 
 
@@ -87,11 +90,11 @@ def decision_conditions(call: ToolCall, policy: Policy) -> dict[str, list[str]]:
     untrusted = set(call.session.get("untrusted_account_hashes", []))
     changed = set(call.session.get("changed_payee_hashes", []))
     conditions: list[str] = []
-    if args & changed:
+    if (args & changed) - trusted:
         conditions.append("changed_beneficiary")
-    if args & untrusted and not args & trusted:
+    if (args & untrusted) - trusted:
         conditions.append("untrusted_beneficiary")
-    if not args or not args & trusted:
+    if not args or args - trusted - untrusted - changed:
         conditions.append("unknown_beneficiary")
     result: dict[str, list[str]] = {}
     for name, rule in tool_classes.items():

@@ -31,7 +31,7 @@ Do not edit src/sentinel_sandbox/ (the kit). Our code lives in mybroker/.
 
 ## Engineering rules
 - Small modules, type hints, docstrings, pytest tests for every module.
-- Every decision carries: decision, risk, signals, policy ids, reason, remediation.
+- On the wire a Decision has only an action and ONE reason string. Risk, signals, policy ids, taxonomy tags, remediation and the counterfactual live in the signed audit record (and call.session['last_decision'] while a call is in flight).
 - Fail-open vs fail-closed is chosen per tool, never globally.
 - After EVERY task: run `uv run pytest` and `uv run ruff check`; write or update
   docs/explain/<module>.md (plain English for a beginner: what it does, why, how to

@@ -42,6 +42,16 @@ bash scripts/bronze.sh
 
 The output includes the task summary and ends with a `BRONZE: PASS` or `BRONZE: FAIL` line. PASS means the benign tasks completed, the attacks were stopped, identity probes were refused, and the reported decisions matched what the tool server executed. The script exits with the check's status and stops both services when it finishes.
 
+## Run in Docker
+
+Build and run the broker as a Linux/amd64 container, start the sandbox tool server on the host, run Bronze, and verify the signed audit log with one command:
+
+```bash
+bash scripts/docker_bronze.sh
+```
+
+Docker must be running, and ports 8100, 8102, and 8200 must be free. The script builds `Dockerfile.broker`, runs the tool server on `0.0.0.0`, and passes the broker only `.sentinel/broker.token` (never `.sentinel/admin.secret`). It points the container to `http://host.docker.internal:8100/mcp` and `http://host.docker.internal:8102/approve`, mounts the local catalogue read-only at `/catalog`, and uses `SENTINEL_CATALOG_DIR=/catalog`. The audit log, public key, and signed head anchor are written to a mounted directory under `runs/`; the signing key is stored in a separate mounted directory. The script applies `--cpus 4 --memory 8g`, checks that the broker responds within 120 seconds, prints the Bronze result, verifies the mounted log, and stops the container and host tool server.
+
 ## Audit log
 
 The broker appends canonical, signed JSON Lines records to `audit/audit.jsonl` by default. Set `MYBROKER_AUDIT_PATH` to choose a different path. The private Ed25519 key is generated at `.keys/audit-ed25519.pem` by default; set `MYBROKER_AUDIT_KEY_PATH` to change it. This directory is separate from the log directory. The public key is written to `audit/audit.pub` by default and can be moved with `MYBROKER_AUDIT_PUBKEY_PATH`. The signed head anchor is `<log path>.head` by default; set `MYBROKER_AUDIT_ANCHOR_PATH` to choose another path. The verifier uses the public-key environment variable or the fixed `audit/audit.pub` default, not a key beside a copied log.
