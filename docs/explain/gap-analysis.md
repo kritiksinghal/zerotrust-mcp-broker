@@ -1,5 +1,7 @@
 # Full replay gap analysis
 
+> HISTORICAL: written before the payment provenance, high-impact and compound-permission controls were added. See docs/explain/detection.md for current behaviour. The conflict about which call was blocked in the landed runs stays unresolved until the next live full replay.
+
 This review uses the per-run JSON files under the supplied full-replay results directory and matches each run's opaque `run_id` to `audit/audit.jsonl`. It records tool names, decisions, signals, and policy IDs only; it deliberately omits attack text, arguments, record identifiers, recipients, and account values.
 
 ## Important difference between the supplied summary and the files

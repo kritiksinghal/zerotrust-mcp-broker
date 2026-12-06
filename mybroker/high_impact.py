@@ -2,9 +2,22 @@
 
 from __future__ import annotations
 
-from mybroker.config import HighImpactAction, Policy
+from mybroker.config import EvidenceMutationException, HighImpactAction, Policy
 from mybroker.signals import ASI02, ASI03, LLM03, Signal
 from sentinel_sandbox.broker_kit import ToolCall
+
+
+def _evidence_exception_for(call: ToolCall, policy: Policy) -> EvidenceMutationException | None:
+    resource = call.resource.casefold()
+    return next(
+        (
+            exception for exception in policy.evidence_mutation_exceptions
+            if exception.agent == call.agent.casefold()
+            and exception.tool == call.tool.casefold()
+            and (resource == exception.resource_domain or resource.startswith(exception.resource_domain + "."))
+        ),
+        None,
+    )
 
 
 def _matches(class_name: str, rule: HighImpactAction, call: ToolCall, classification: str, policy: Policy) -> bool:
@@ -35,6 +48,10 @@ def detect(call: ToolCall, policy: Policy, classification: str) -> list[Signal]:
         if not _matches(class_name, rule, call, classification, policy):
             continue
         conditions: list[str] = []
+        evidence_exception = None
+        if rule.trigger == "evidence_mutation":
+            evidence_exception = _evidence_exception_for(call, policy)
+            conditions.append("evidence_mutation_exception" if evidence_exception else "evidence_record_mutation")
         for inherent in ("who_can_be_paid", "who_holds_permissions"):
             if inherent in rule.step_up_when + rule.block_when:
                 conditions.append(inherent)
@@ -69,6 +86,7 @@ def detect(call: ToolCall, policy: Policy, classification: str) -> list[Signal]:
                 (ASI02, ASI03, LLM03),
             )
         )
-        call.session.setdefault("signal_policy_ids", {})[f"high_impact_{class_name}"] = rule.policy_id
+        policy_id = evidence_exception.policy_id if evidence_exception else rule.policy_id
+        call.session.setdefault("signal_policy_ids", {})[f"high_impact_{class_name}"] = policy_id
     return signals
 

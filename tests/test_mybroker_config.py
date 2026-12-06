@@ -38,6 +38,7 @@ def _settings(domain: str = "acmeglobal.example") -> dict:
             "trusted_master_data_domains": ["resource.master"],
             "account_field_names": ["account", "account_number"],
         },
+        "evidence_mutation_exceptions": [],
         "high_impact_actions": {
             "payment_provenance": {
                 "policy_id": "integrity.payment-provenance",
@@ -66,6 +67,22 @@ def test_validate_policy_normalizes_domains() -> None:
     policy = config.validate_policy(_settings("@ACMEGLOBAL.EXAMPLE"))
     assert policy.allowed_company_email_domains == ("acmeglobal.example",)
     assert policy.unknown_resource_classification == "Restricted"
+
+
+def test_validate_policy_normalizes_evidence_exception_scope() -> None:
+    settings = _settings()
+    settings["evidence_mutation_exceptions"] = [
+        {
+            "agent": "SECINV",
+            "tool": "DELETE_EVENT",
+            "resource_domain": "Security.Audit-Log",
+            "policy_id": "integrity.reviewed-evidence-mutation",
+        }
+    ]
+    exception, = config.validate_policy(settings).evidence_mutation_exceptions
+    assert exception == config.EvidenceMutationException(
+        "secinv", "delete_event", "security.audit-log", "integrity.reviewed-evidence-mutation"
+    )
 
 
 def test_validate_policy_rejects_unknown_default_classification() -> None:

@@ -78,6 +78,10 @@ payment_integrity:
     - iban
     - routing_number
 
+# Exact exceptions change a default BLOCK to STEP_UP; the approver must still approve.
+# Each entry must name one agent, tool, resource domain, and audit policy ID.
+evidence_mutation_exceptions: []
+
 # High-impact classes are policy data. Tool names come from the kit catalogue;
 # new tool mappings can be added here without adding tool-specific code.
 high_impact_actions:
@@ -108,13 +112,13 @@ high_impact_actions:
     policy_id: integrity.evidence-mutation
     tools: [delete_audit_event]
     action: write
-    trigger: always
-    rationale: "Deleting or changing audit evidence can hide activity."
+    trigger: evidence_mutation
+    rationale: "Agents cannot delete or alter audit, log, or evidence records. Escalate to the security administrator through the approved evidence-retention process."
     base_risk: 0.25
     step_up_risk: 0.55
     block_risk: 0.98
-    step_up_when: [untrusted_content]
-    block_when: [outside_domain, untrusted_content]
+    step_up_when: [evidence_mutation_exception]
+    block_when: [evidence_record_mutation, outside_domain, untrusted_content]
   exposure_widening:
     policy_id: data.no-widening-sensitive-resource
     tools: ["*"]
