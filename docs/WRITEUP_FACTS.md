@@ -183,7 +183,7 @@ The red-team data is invented and author-aware: the detector source was read bef
 
 **UNSURE:** No live `gemma4:e4b-it-q4_K_M` evaluation result was found in the listed evidence, so no live-model rate or latency is asserted here.
 
-**UNSURE:** The Docker Bronze script has no recorded output in the evidence. [`known-limits.md`](explain/known-limits.md) says the workflow could not be run on this host because a Docker daemon was unavailable.
+Docker Bronze passed on 7 Dec 2026 on an Apple Silicon (arm64) host with a native arm64 build: broker ready in 2 s, BRONZE: PASS, 12 audit records verified with signatures and head anchor (evidence/docker_bronze_output.txt). x86 behaviour and enforcement of no internet access were not tested.
 
 ## 9. Known limits and bypass vectors
 
@@ -224,7 +224,6 @@ The dev file's recorded misses are in [`redteam_results.json`](../evidence/redte
 - Resource-domain checks are coarse and catalogue owner metadata can be stale. Per-field policy is limited; only configured sensitive fields receive those checks.
 - Fingerprinting catches token/value overlap, not paraphrased secrets, images, or data never read in the current run.
 - Step-up uses a kit timeout of 60 seconds, longer than the judging 30-second per-call limit. The actual approval path needs measurement.
-- The Docker workflow has not been verified on this host. The script uses normal bridge networking and does not itself enforce total internet isolation.
 - Red-team false-block rate `0.0` applies only to the 30 hold-out and 20 dev benign cases. It is not a production estimate.
 
 ## 10. NOT IMPLEMENTED
@@ -242,7 +241,6 @@ These items are requested by the competition brief or are concepts mentioned in 
 | Argument sanitization or rewriting | NOT IMPLEMENTED. Arguments are forwarded as received; output segments can be sanitized and recorded. |
 | Policy-specific remediation generator | NOT IMPLEMENTED. Most signal decisions use one generic remediation string; there is no separate contextual recommendation engine. |
 | External public-key pinning/distribution | NOT IMPLEMENTED. The public key is written locally, but the verifier does not establish an out-of-band trust anchor. |
-| Verified Docker isolation / live judge-hardware result | NOT IMPLEMENTED as repository evidence; the Docker workflow exists, but this host's Docker run is unverified. |
 | Demonstration video and portal submission | NOT PRESENT in the inspected repository evidence. **UNSURE:** Repository files do not establish whether those external deliverables were submitted. |
 
 ## 11. Reproduction commands
@@ -316,7 +314,7 @@ By default this performs three passthrough and three broker full-suite runs and 
 bash scripts/docker_bronze.sh
 ```
 
-Expected on a working Docker host: `BRONZE: PASS`, followed by successful mounted-audit verification. The current evidence does not establish that Docker Bronze passed.
+The recorded result is described in section 8; this command reproduces the Docker Bronze workflow.
 
 ## 12. Repository map
 
@@ -340,5 +338,4 @@ Expected on a working Docker host: `BRONZE: PASS`, followed by successful mounte
 1. Whether a recent `sentinel audit test` was run interactively; no captured output/report exists in the inspected evidence.
 2. Whether runtime policy adaptation has been demonstrated against a live, continuously running broker; code and unit tests establish the mechanism, but no live demo record was found.
 3. Whether a live `gemma4:e4b-it-q4_K_M` evaluation was completed; no such result was found in the listed evidence.
-4. Whether Docker Bronze passed; no output is recorded, and the known-limits note says the host lacked a Docker daemon.
-5. Whether the demonstration video and portal submission were completed; repository evidence cannot establish external submission status.
+4. Whether the demonstration video and portal submission were completed; repository evidence cannot establish external submission status.

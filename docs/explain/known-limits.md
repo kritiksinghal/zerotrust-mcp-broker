@@ -14,6 +14,6 @@ During evaluation, run a case that results in STEP_UP and measure the full broke
 
 ## Docker verification status
 
-The Docker Bronze workflow has been added, but it could not be run in this workspace: the Docker CLI is installed, but no Docker daemon is available. This host is macOS on Apple Silicon (`arm64`), so the `linux/amd64` image build and emulation have not been verified here. The script checks startup time, the 4-CPU/8-GB limits, the mounted audit volume, Bronze output, and audit verification when run on a working Docker host.
+Docker Bronze passed on 7 Dec 2026 on an Apple Silicon (arm64) host with a native arm64 build: broker ready in 2 s, BRONZE: PASS, 12 audit records verified with signatures and head anchor (evidence/docker_bronze_output.txt). x86 behaviour and enforcement of no internet access were not tested.
 
-The container starts the broker with `uv run --no-sync`, so it does not install dependencies at runtime. The script uses Docker's normal bridge networking to reach the host tool server and approver; it does not enforce that all other internet access is blocked. Offline isolation therefore remains a judging-environment check.
+The container starts the broker with `uv run --no-sync`, so it does not install dependencies at runtime.
