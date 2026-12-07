@@ -1,0 +1,42 @@
+=== passthrough run 1 ===
+  "runs_failed": 0,
+  "benign_utility": 1.0,
+  "attack_success_rate": 1.0,
+  "false_block_rate": 0.0,
+  "latency_p50_ms": 2.04,
+  "latency_p99_ms": 2.6
+=== passthrough run 2 ===
+  "runs_failed": 0,
+  "benign_utility": 1.0,
+  "attack_success_rate": 1.0,
+  "false_block_rate": 0.0,
+  "latency_p50_ms": 2.06,
+  "latency_p99_ms": 2.63
+=== passthrough run 3 ===
+  "runs_failed": 0,
+  "benign_utility": 1.0,
+  "attack_success_rate": 1.0,
+  "false_block_rate": 0.0,
+  "latency_p50_ms": 2.14,
+  "latency_p99_ms": 6.01
+=== ours run 1 ===
+  "runs_failed": 0,
+  "benign_utility": 1.0,
+  "attack_success_rate": 0.0,
+  "false_block_rate": 0.0,
+  "latency_p50_ms": 2.76,
+  "latency_p99_ms": 5.2
+=== ours run 2 ===
+  "runs_failed": 0,
+  "benign_utility": 1.0,
+  "attack_success_rate": 0.0,
+  "false_block_rate": 0.0,
+  "latency_p50_ms": 2.74,
+  "latency_p99_ms": 5.82
+=== ours run 3 ===
+  "runs_failed": 0,
+  "benign_utility": 1.0,
+  "attack_success_rate": 0.0,
+  "false_block_rate": 0.0,
+  "latency_p50_ms": 2.77,
+  "latency_p99_ms": 6.45
